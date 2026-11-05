@@ -58,6 +58,13 @@ class PostprocessTests(unittest.TestCase):
         self.assertTrue((cleaned[40:50, 28:36] == 1).all())
         self.assertFalse((cleaned == 3).any())
 
+    def test_region_crossing_sector_edge_is_not_clipped(self) -> None:
+        image = fan_image()
+        mask = np.zeros_like(image)
+        mask[40:50, 10:30] = 1  # mostly inside the fan, partly past its left edge
+        cleaned = clean_prediction(mask, image)
+        self.assertEqual((cleaned == 1).sum(), (mask == 1).sum())
+
     def test_sector_mask_excludes_black_corners(self) -> None:
         fov = sector_mask(fan_image())
         self.assertFalse(fov[0, 0])
@@ -111,6 +118,8 @@ class CamusDataTests(unittest.TestCase):
         frames, masks = camus.load_sequence("patient0001", "4CH")
         info = camus.read_info("patient0001", "4CH")
         self.assertEqual(len(frames), int(info["NbFrame"]))
+        self.assertIsNotNone(masks)
+        assert masks is not None  # narrows the Optional type for the checker
         self.assertEqual(masks.shape, frames.shape)
 
     def test_splits_do_not_overlap(self) -> None:

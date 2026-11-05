@@ -3,6 +3,7 @@
 import cv2
 import numpy as np
 from scipy import ndimage
+from skimage.morphology import convex_hull_image
 
 IMAGE_SIZE = 256
 
@@ -28,13 +29,12 @@ def sector_mask(image: np.ndarray, threshold: int = 1) -> np.ndarray:
     Everything outside it (black corners, text, scale bar) cannot contain anatomy,
     so predictions there are discarded.
     """
-    fov = image >= threshold
-    fov = ndimage.binary_closing(fov, structure=np.ones((5, 5)), iterations=2)
-    fov = ndimage.binary_fill_holes(fov)
+    # Opening removes specks and thin text/scale-bar strokes before picking the fan.
+    fov = ndimage.binary_opening(image >= threshold, structure=np.ones((3, 3)), iterations=2)
     labels, count = ndimage.label(fov)
     if count == 0:
         return fov
     largest = np.argmax(np.bincount(labels.ravel())[1:]) + 1
-    fov = labels == largest
-    # Pull the edge in slightly: the sector border itself is a bright artefact.
-    return ndimage.binary_erosion(fov, structure=np.ones((3, 3)), iterations=3)
+    # The fan is convex, so its hull also covers dark blood pools that touch its edge
+    # (thresholding alone cut those off, deleting real LV/LA pixels).
+    return convex_hull_image(labels == largest)
