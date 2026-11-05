@@ -15,3 +15,7 @@ venv/
 
 # System files
 .DS_Store
+
+# Trained models and generated results
+models/
+outputs/

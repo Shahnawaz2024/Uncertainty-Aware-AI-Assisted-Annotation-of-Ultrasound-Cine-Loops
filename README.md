@@ -60,6 +60,32 @@ pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
+## CAMUS segmentation baseline (`src/ultrasound/`)
+A U-Net that segments the LV cavity, myocardium and left atrium in CAMUS echo frames,
+with post-processing, per-class Dice/IoU and Monte-Carlo-dropout uncertainty maps.
+
+```bash
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e .
+python -m ultrasound.train --epochs 40          # saves models/camus_unet.pt
+python -m ultrasound.evaluate                    # writes outputs/summary.md, metrics.csv, figures/
+```
+
+| Module | What it does |
+|---|---|
+| `camus.py` | Loads frames, half sequences and `Info_*.cfg`; patient-level split (train 1–400, val 401–450, test 451–500) |
+| `preprocessing.py` | Resize (nearest-neighbour for masks), normalise, ultrasound sector mask |
+| `dataset.py` | PyTorch dataset of ED/ES frames with rotation/scale/brightness augmentation |
+| `model.py` | U-Net with dropout; cross-entropy + Dice loss |
+| `postprocess.py` | Drops predictions outside the sector (corners, scale bar) and keeps one region per class |
+| `metrics.py` | Per-class Dice and IoU |
+| `visualize.py` | Overlays at adjustable opacity (default 35%) with outlines; opacity comparison figure |
+| `inference.py` | Prediction at original resolution, optional MC-dropout entropy map |
+
+Labels: 0 background, 1 LV cavity, 2 myocardium, 3 left atrium.
+`models/` and `outputs/` are git-ignored. Cite CAMUS (Leclerc et al., IEEE TMI 2019) when using it.
+
 ## Team rules
 - Never commit directly to `main`.
 - Create a branch for each task.
