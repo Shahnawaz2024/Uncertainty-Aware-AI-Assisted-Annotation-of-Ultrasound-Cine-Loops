@@ -30,7 +30,13 @@ def overlay(image: np.ndarray, mask: np.ndarray, alpha: float = 0.35, contour: b
 
 
 def _legend(ax) -> None:
-    handles = [Patch(color=np.array(COLORS[c]) / 255, label=CLASS_NAMES[c]) for c in FOREGROUND_CLASSES]
+    handles = [
+        Patch(
+            color=(COLORS[c][0] / 255, COLORS[c][1] / 255, COLORS[c][2] / 255),
+            label=CLASS_NAMES[c],
+        )
+        for c in FOREGROUND_CLASSES
+    ]
     ax.legend(handles=handles, loc="lower center", ncol=3, fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.12))
 
 

@@ -1,33 +1,70 @@
 """Clean up predicted label maps using anatomical prior knowledge."""
 
+from collections.abc import Iterable
+from typing import cast
+
 import numpy as np
+from numpy.typing import NDArray
 from scipy import ndimage
 
 from ultrasound import FOREGROUND_CLASSES
 from ultrasound.preprocessing import sector_mask
 
+MYOCARDIUM = 2  # a ring around the LV cavity, so its hole must stay open
 
-def keep_largest_component(mask: np.ndarray, classes=FOREGROUND_CLASSES, allowed: np.ndarray | None = None) -> np.ndarray:
-    """Each structure is a single connected region; keep the largest one and fill its holes.
 
-    With `allowed`, regions lying mostly outside it are discarded first, so a blob in an
-    image corner can't win even if it happens to be large.
+def _label_components(class_mask: NDArray[np.bool_]) -> tuple[NDArray[np.int32], int]:
+    """Label connected components; returns the label map and the number of components.
+
+    Passing a preallocated `output` makes `ndimage.label` return only the count and keeps
+    the label map's dtype known. scipy ships no type hints, so the checker infers a union
+    of both return forms from its source; the cast records which one this call produces.
     """
-    cleaned = np.zeros_like(mask)
+    labels = np.zeros(class_mask.shape, dtype=np.int32)
+    count = cast(int, ndimage.label(class_mask, output=labels))
+    return labels, count
+
+
+def keep_largest_component(
+    mask: np.ndarray,
+    classes: Iterable[int] = FOREGROUND_CLASSES,
+    allowed: np.ndarray | None = None,
+) -> np.ndarray:
+    """Keep the largest connected component for each class and fill its holes.
+
+    With `allowed`, a region is a candidate only when it lies mostly inside that mask, so
+    a blob in an image corner (specks, text, scale bar) cannot win even if it is large.
+    """
+    arr = np.asarray(mask)
+    if arr.ndim != 2:
+        raise ValueError("mask must be a 2D array")
+
+    allowed_weights: NDArray[np.float64] | None = None
+    if allowed is not None:
+        allowed_mask = np.asarray(allowed, dtype=bool)
+        if allowed_mask.shape != arr.shape:
+            raise ValueError("allowed mask must match the shape of the input mask")
+        allowed_weights = allowed_mask.ravel().astype(np.float64)
+
+    cleaned = np.zeros_like(arr)
     for cls in classes:
-        labels, count = ndimage.label(mask == cls)
+        labels, count = _label_components(arr == cls)
         if count == 0:
             continue
-        sizes = np.bincount(labels.ravel())[1:]
-        if allowed is not None:
-            inside = np.bincount(labels.ravel(), weights=allowed.ravel())[1:]
+
+        flat_labels = labels.ravel()
+        sizes = np.bincount(flat_labels)[1:]
+        if allowed_weights is not None:
+            inside = np.bincount(flat_labels, weights=allowed_weights)[1:]
             sizes = np.where(inside > sizes / 2, sizes, 0)
             if not sizes.any():
                 continue
-        region = labels == np.argmax(sizes) + 1
-        if cls != 2:  # the myocardium is a ring, so its hole is the LV and must stay open
+
+        region = labels == int(np.argmax(sizes)) + 1
+        if cls != MYOCARDIUM:
             region = ndimage.binary_fill_holes(region)
         cleaned[region & (cleaned == 0)] = cls
+
     return cleaned
 
 
