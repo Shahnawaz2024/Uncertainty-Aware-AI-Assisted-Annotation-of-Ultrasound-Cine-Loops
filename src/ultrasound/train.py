@@ -1,6 +1,8 @@
 """Train the U-Net on CAMUS ED/ES frames.
 
     python -m ultrasound.train --epochs 40
+
+Refuses to replace an existing model unless --overwrite is given.
 """
 
 import argparse
@@ -38,7 +40,13 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--out", type=Path, default=Path("models/camus_unet.pt"))
+    parser.add_argument("--overwrite", action="store_true", help="replace an existing model at --out")
     args = parser.parse_args()
+    if args.out.exists() and not args.overwrite:
+        parser.error(f"{args.out} already exists. Pass --overwrite to replace it, or --out to save elsewhere.")
+    # Checkpoints go to a side file until training finishes, so an interrupted run
+    # never leaves a half-trained model where evaluate.py looks for one.
+    partial = args.out.with_name(args.out.name + ".partial")
 
     torch.manual_seed(0)
     device = best_device()
@@ -72,9 +80,10 @@ def main() -> None:
         marker = ""
         if dice > best:
             best = dice
-            torch.save({"config": config, "state_dict": model.state_dict(), "epoch": epoch, "val_dice": dice}, args.out)
+            torch.save({"config": config, "state_dict": model.state_dict(), "epoch": epoch, "val_dice": dice}, partial)
             marker = "  (saved)"
         print(f"epoch {epoch:3d}  loss {np.mean(losses):.4f}  val dice {dice:.4f}  {time.time() - start:.0f}s{marker}", flush=True)
+    partial.replace(args.out)
     print(f"best val dice {best:.4f} -> {args.out}")
 
 

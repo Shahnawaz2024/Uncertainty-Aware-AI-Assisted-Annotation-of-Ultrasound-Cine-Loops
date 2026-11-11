@@ -68,7 +68,7 @@ with post-processing, per-class Dice/IoU and Monte-Carlo-dropout uncertainty map
 source .venv/bin/activate
 pip install -r requirements.txt
 pip install -e .
-python -m ultrasound.train --epochs 40          # saves models/camus_unet.pt
+python -m ultrasound.train --epochs 40          # saves models/camus_unet.pt (add --overwrite to replace it)
 python -m ultrasound.evaluate                    # writes outputs/summary.md, metrics.csv, figures/
 ```
 
