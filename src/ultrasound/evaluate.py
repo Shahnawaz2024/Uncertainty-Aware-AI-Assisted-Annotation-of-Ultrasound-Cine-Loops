@@ -54,7 +54,12 @@ def main() -> None:
                 raw, _ = predict(model, image, device)
                 cleaned = clean_prediction(raw, image)
                 for stage, pred in (("raw", raw), ("post-processed", cleaned)):
-                    row = {"patient": patient, "view": view, "phase": phase, "stage": stage}
+                    row: dict[str, str | float] = {
+                        "patient": patient,
+                        "view": view,
+                        "phase": phase,
+                        "stage": stage,
+                    }
                     for cls, s in dice_iou(pred, gt).items():
                         row[f"{CLASS_NAMES[cls]} dice"] = s["dice"]
                         row[f"{CLASS_NAMES[cls]} iou"] = s["iou"]

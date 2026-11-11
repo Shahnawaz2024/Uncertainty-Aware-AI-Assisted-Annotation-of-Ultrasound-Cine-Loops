@@ -1,7 +1,10 @@
 """Resizing, intensity normalisation and the ultrasound sector (field-of-view) mask."""
 
+from typing import cast
+
 import cv2
 import numpy as np
+from numpy.typing import NDArray
 from scipy import ndimage
 from skimage.morphology import convex_hull_image
 
@@ -23,6 +26,18 @@ def normalize(image: np.ndarray) -> np.ndarray:
     return image.astype(np.float32) / 255.0
 
 
+def label_components(binary: NDArray[np.bool_]) -> tuple[NDArray[np.int32], int]:
+    """Label connected components; returns the label map and the number of components.
+
+    Passing a preallocated `output` makes `ndimage.label` return only the count and keeps
+    the label map's dtype known. scipy ships no type hints, so the checker infers a union
+    of both return forms from its source; the cast records which one this call produces.
+    """
+    labels = np.zeros(binary.shape, dtype=np.int32)
+    count = cast(int, ndimage.label(binary, output=labels))
+    return labels, count
+
+
 def sector_mask(image: np.ndarray, threshold: int = 1) -> np.ndarray:
     """Boolean mask of the fan-shaped imaging sector.
 
@@ -31,7 +46,7 @@ def sector_mask(image: np.ndarray, threshold: int = 1) -> np.ndarray:
     """
     # Opening removes specks and thin text/scale-bar strokes before picking the fan.
     fov = ndimage.binary_opening(image >= threshold, structure=np.ones((3, 3)), iterations=2)
-    labels, count = ndimage.label(fov)
+    labels, count = label_components(fov)
     if count == 0:
         return fov
     largest = np.argmax(np.bincount(labels.ravel())[1:]) + 1

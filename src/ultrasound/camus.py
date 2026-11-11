@@ -8,6 +8,7 @@ from pathlib import Path
 
 import nibabel as nib
 import numpy as np
+from nibabel.dataobj_images import DataobjImage
 
 DEFAULT_ROOT = Path("data/camus/database_nifti")
 VIEWS = ("2CH", "4CH")
@@ -31,8 +32,13 @@ def split_patients(split: str) -> list[str]:
 
 
 def _load(path: Path) -> np.ndarray:
+    img = nib.load(str(path))
+    # nib.load is annotated as returning the base FileBasedImage, which has no `dataobj`;
+    # NIfTI files load as a DataobjImage subclass, so check for it.
+    if not isinstance(img, DataobjImage):
+        raise TypeError(f"{path} is not a NIfTI image (got {type(img).__name__})")
     # NIfTI stores (width, height[, time]); transpose so rows are image rows.
-    data = np.asarray(nib.load(str(path)).dataobj)
+    data = np.asarray(img.dataobj)
     return data.T if data.ndim == 2 else np.transpose(data, (2, 1, 0))
 
 
