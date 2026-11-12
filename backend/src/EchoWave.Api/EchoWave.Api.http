@@ -1,8 +1,108 @@
-@EchoWave.Api_HostAddress = http://localhost:5278
+# The first API slice, step by step (VS Code REST Client, Visual Studio or Rider).
+# Start the inference service and the API first (see README). The development passwords are in the API's user secrets:
+#   dotnet user-secrets list --project backend/src/EchoWave.Api
+# backend/scripts/run_camus_loop.py runs the same path in one go, including the anchor masks, and checks the results.
 
-# The API has no endpoints yet; the first API slice (M4) adds them and a request for each step.
-# The OpenAPI document of the running API:
-GET {{EchoWave.Api_HostAddress}}/openapi/v1.json
-Accept: application/json
+@api = http://localhost:5278
+@managerPassword = paste-Seed:Passwords:Manager-here
+@annotatorPassword = paste-Seed:Passwords:Annotator-here
 
-###
+### Sign in as the Manager
+# @name manager
+POST {{api}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "manager", "password": "{{managerPassword}}" }
+
+### Sign in as the Annotator
+# @name annotator
+POST {{api}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "annotator", "password": "{{annotatorPassword}}" }
+
+### Is the model service ready? (Run propagation stays disabled until it is)
+GET {{api}}/api/propagation-service/status
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Create a dataset (Manager)
+# @name dataset
+POST {{api}}/api/datasets
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "name": "CAMUS 4CH Test {{$timestamp}}" }
+
+### Upload one CAMUS half-sequence; the inference service decodes the NIfTI (Manager)
+# @name loop
+POST {{api}}/api/datasets/{{dataset.response.body.id}}/cine-loops
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: multipart/form-data; boundary=EchoWaveBoundary
+
+--EchoWaveBoundary
+Content-Disposition: form-data; name="files"; filename="patient0451_4CH_half_sequence.nii.gz"
+Content-Type: application/gzip
+
+< ../../../data/camus/database_nifti/patient0451/patient0451_4CH_half_sequence.nii.gz
+--EchoWaveBoundary--
+
+### Accounts, sorted by username: annotator, manager, reviewer (Manager)
+# @name users
+GET {{api}}/api/users
+Authorization: Bearer {{manager.response.body.token}}
+
+### Create the task with the loop (Manager)
+# @name task
+POST {{api}}/api/tasks
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{
+  "datasetId": "{{dataset.response.body.id}}",
+  "name": "LV cavity",
+  "targetStructure": "LVCavity",
+  "annotationType": "Mask",
+  "annotatorId": "{{users.response.body.$[0].id}}",
+  "reviewerId": "{{users.response.body.$[2].id}}",
+  "loopIds": ["{{loop.response.body.id}}"]
+}
+
+### My tasks (Annotator)
+GET {{api}}/api/tasks
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Open the loop: Not started -> In progress (Annotator)
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/open
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Anchors: the ED and ES frames, the first and the last (Annotator)
+PUT {{api}}/api/cine-loops/{{loop.response.body.id}}/anchors
+Authorization: Bearer {{annotator.response.body.token}}
+Content-Type: application/json
+
+{ "anchors": [0, 22] }
+
+### An anchor mask: an 8-bit PNG at frame size, 0 background and 255 structure (Annotator)
+# Point the line below at a mask file; run_camus_loop.py uploads the reference masks instead.
+PUT {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/0/mask
+Authorization: Bearer {{annotator.response.body.token}}
+Content-Type: image/png
+
+< ./path/to/frame-000-mask.png
+
+### Run propagation: 202 with the job (Annotator)
+# @name job
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/propagation-jobs
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Job status; repeat until it is Succeeded
+GET {{api}}/api/propagation-jobs/{{job.response.body.id}}
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Every frame: anchor, current mask, U, A, R, flag and reason
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames
+Authorization: Bearer {{annotator.response.body.token}}
+
+### One frame's image and its mask (PNG)
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/mask
+Authorization: Bearer {{annotator.response.body.token}}
