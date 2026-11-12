@@ -22,8 +22,10 @@ public sealed class CineLoop
         int width,
         int height,
         double? frameRate,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        Guid? id = null)
     {
+        Id = id ?? Guid.CreateVersion7(); // the upload chooses the id first, so its files can live under loops/{id}/
         Name = Guard.Text(name, "The cine loop name");
         if (frameCount is < MinFrames or > MaxFrames)
         {
