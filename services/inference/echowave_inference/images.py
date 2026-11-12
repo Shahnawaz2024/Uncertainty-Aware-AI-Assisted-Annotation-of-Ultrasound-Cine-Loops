@@ -82,7 +82,8 @@ def decode_nifti(data: bytes, filename: str) -> NDArray[np.uint8]:
         try:
             volume = camus.read_nifti(path)
         except Exception as error:  # nibabel raises several types for damaged or foreign files
-            raise invalid(f"{filename} could not be decoded as NIfTI.", reason=str(error)) from error
+            reason = str(error).replace(str(path), filename)  # name the upload, not this service's temp file
+            raise invalid(f"{filename} could not be decoded as NIfTI.", reason=reason) from error
     if volume.ndim == 2:
         raise invalid(f"{filename} has only one frame; a cine loop needs at least {MIN_FRAMES}.")
     if volume.ndim != 3:

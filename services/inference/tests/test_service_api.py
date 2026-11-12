@@ -208,3 +208,4 @@ def test_decode_rejects_files_it_cannot_use(client: TestClient, content: bytes, 
     body = response.json()
     assert body["code"] == "invalid_request"
     assert "loop_07.nii.gz" in body["message"] and expected in body["message"]
+    assert "upload.nii" not in response.text  # the service's temporary file is never named
