@@ -28,7 +28,6 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
 | `services/inference/` | FastAPI inference service (M1): `echowave_inference/` (config, images, quality, engine, app), `tests/`, `scripts/` (`propagate_camus.py`, `calibrate_threshold.py`); settings in a git-ignored `.env` |
 | `backend/` | `EchoWave.sln` (.NET 10): `src/EchoWave.Domain` (entities, rules), `.Application` (`IPropagationService`), `.Infrastructure` (empty until M3), `.Api` (no endpoints until M4), `tests/EchoWave.Tests` (xUnit) |
 | `docs/design/DECISIONS.md` | Decisions taken where the LLD was silent, the open question for M3, the U calibration finding |
-| `src/shared_workspace/`, `tests/test_reservation_service.py`, `docs/REQUIREMENTS.md`, top half of `README.md`, project name in `pyproject.toml` | Starter-template leftovers. Cleanup is proposed; do not delete without the user's OK |
 | `Claude outputs/` | Untracked: original .docx files and the backend brief |
 
 ## Environment (macOS 26, Apple M5)
@@ -46,7 +45,7 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
 ## How to run
 
 ```bash
-.venv/bin/python -m pytest                                              # all tests (74); CAMUS ones skip without data/model
+.venv/bin/python -m pytest                                              # all tests (70); CAMUS ones skip without data/model
 .venv/bin/python -m ultrasound.evaluate                                 # test-set Dice/IoU -> outputs/
 .venv/bin/python -m ultrasound.train --epochs 40 --out models/new.pt    # refuses to overwrite without --overwrite
 .venv/bin/python -m echowave_inference                                  # inference service on 127.0.0.1:8000

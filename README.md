@@ -1,63 +1,32 @@
-# Shared Workspace System — Capstone Company Project
+# EchoWave: AI-Based Efficient Annotation Platform for Ultrasound
 
-A collaborative Python project for a five-member team.
-
-## Project status
-Starter repository scaffold. Confirm the final requirements with your mentor before expanding the features.
-
-## Suggested initial features
-- Register and manage workspaces/rooms
-- Create, view, and cancel reservations
-- Prevent overlapping reservations for the same workspace
-- Store reservation data (storage/database choice to be agreed by the team)
-- Add tests for booking rules
+Capstone project of Team EchoWave (Woosong University) with Samsung R&D Institute Bangladesh.
+An Annotator draws one structure (LV cavity, myocardium or left atrium) on a few anchor frames of an
+echocardiography cine loop. A model fills in the frames between them and scores each one; the Expert Reviewer
+checks only the frames below the reliability threshold, accepts or corrects them, and approves the loop. Only
+approved sets can be exported. The design is in [`docs/design/`](docs/design/): the Low-Level Design, the test
+case specifications and the decisions taken while building.
 
 ## Repository structure
 ```text
 .
-├── .github/
-│   └── pull_request_template.md
-├── docs/
-│   ├── TEAM_WORKFLOW.md
-│   └── REQUIREMENTS.md
-├── src/
-│   └── shared_workspace/
-│       ├── __init__.py
-│       ├── models.py
-│       └── reservation_service.py
-├── tests/
-│   └── test_reservation_service.py
-├── .env.example
-├── .gitignore
-├── requirements.txt
-├── pyproject.toml
-└── README.md
+├── src/ultrasound/        CAMUS U-Net: data loading, training, evaluation, inference
+├── services/inference/    FastAPI inference service around the U-Net
+├── backend/               ASP.NET Core Web API (.NET 10): Api, Application, Domain, Infrastructure, Tests
+├── tests/                 Tests of src/ultrasound
+├── docs/                  Design documents and team workflow
+├── data/                  Datasets (CAMUS, POCUS)
+├── third_party/           EchoNet-Dynamic code, for reference
+└── models/, outputs/      Trained models and results (git-ignored)
 ```
 
-## Setup (Windows PowerShell)
-1. Install Python 3.11+ and Git.
-2. Create and activate a virtual environment:
-   ```powershell
-   py -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
-3. Install dependencies:
-   ```powershell
-   python -m pip install --upgrade pip
-   pip install -r requirements.txt
-   ```
-4. Run tests:
-   ```powershell
-   python -m unittest discover -s tests -v
-   ```
-
-## Setup (macOS/Linux)
+## Setup (Python 3.11+, tested with 3.14 on Apple Silicon)
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-python -m unittest discover -s tests -v
+source .venv/bin/activate                # Windows: .\.venv\Scripts\Activate.ps1
+pip install -r services/inference/requirements.txt
+pip install -e . -e services/inference
+python -m pytest
 ```
 
 ## CAMUS segmentation baseline (`src/ultrasound/`)
@@ -155,10 +124,10 @@ The .NET 10 SDK can be installed with Microsoft's installer or `dotnet-install.s
 was silent are listed in [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
 
 ## Team rules
-- Never commit directly to `main`.
-- Create a branch for each task.
-- Open a Pull Request into `develop` and ask a teammate to review it.
-- Do not commit passwords, API keys, `.env` files, virtual environments, or private datasets.
-- Agree on interfaces before multiple people edit the same files.
+- Never commit directly to `main`; create a branch for each task and open a Pull Request into `main`.
+- Ask a teammate to review every Pull Request.
+- Stage files by name (`git add path/to/file`), not `git add .`: `data/` is not git-ignored on these branches.
+- Do not commit passwords, API keys, `.env` files, virtual environments, models or new datasets.
+- Agree on interfaces before several people edit the same files.
 
 See [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md).
