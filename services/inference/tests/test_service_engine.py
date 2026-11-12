@@ -93,6 +93,27 @@ def test_empty_mask_has_no_uncertainty_and_skips_mc_passes(checkpoint: Path, mon
     assert calls == [0]
 
 
+def test_several_structures_share_one_set_of_passes(checkpoint: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    labels = disk_labels()
+    labels[2:10, 2:10] = 3  # a small left atrium in a corner
+    entropy = np.random.default_rng(2).uniform(0, math.log(UNET_CLASSES), SHAPE)
+    calls: list[int] = []
+
+    def fake_predict(model, image, device, mc_samples=0):
+        calls.append(mc_samples)
+        return labels, (entropy if mc_samples else None)
+
+    monkeypatch.setattr(engine_module, "predict", fake_predict)
+    engine = make_engine(checkpoint)
+    together = engine.segment_all(bright_frame(), (1, 2, 3))
+    assert calls == [0, 3]
+    for label in (1, 2, 3):
+        alone = engine.segment(bright_frame(), label)
+        np.testing.assert_array_equal(together[label].mask, alone.mask)
+        assert together[label].uncertainty == alone.uncertainty
+    assert together[2].uncertainty is None and not together[2].mask.any()
+
+
 def test_mc_dropout_uncertainty_is_repeatable(checkpoint: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real_predict = engine_module.predict
 
