@@ -86,6 +86,47 @@ python -m ultrasound.evaluate                    # writes outputs/summary.md, me
 Labels: 0 background, 1 LV cavity, 2 myocardium, 3 left atrium.
 `models/` and `outputs/` are git-ignored. Cite CAMUS (Leclerc et al., IEEE TMI 2019) when using it.
 
+## Inference service (`services/inference/`)
+A FastAPI service around the CAMUS U-Net, called only by the backend API (LLD 10.2). It owns no data:
+frames and trusted masks arrive in the request, and masks with their uncertainty go back.
+
+Set up once (repo root, `.venv` active):
+```bash
+pip install -r services/inference/requirements.txt
+pip install -e . -e services/inference
+cp services/inference/.env.example services/inference/.env   # then set ECHOWAVE_SERVICE_KEY (git-ignored)
+```
+
+Run it, try it, test it:
+```bash
+python -m echowave_inference                                    # http://127.0.0.1:8000, model on CUDA, MPS or CPU
+python services/inference/scripts/propagate_camus.py --patient patient0451 --view 4CH --structure all
+python -m pytest                                                # all tests; CAMUS tests skip without data/model
+```
+
+| Endpoint | In | Out |
+|---|---|---|
+| `GET /v1/health` | | `model_id`, `model_version` (SHA-256 prefix of the model file), `device`, `ready`, `busy` |
+| `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A, null for the U-Net) |
+| `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, 2 to 300 frames) | `frame_count`, `width`, `height`, `frames[]` (base64 8-bit PNG) |
+
+- Every request needs the `X-Service-Key` header. `X-Request-Id` is logged with model, device and time, and echoed back.
+- Errors are `{code, message, details}`: 401 `unauthorized`, 409 `model_mismatch`, 422 `invalid_request`, 500 `internal_error`.
+- Requests run one at a time. Both ends of an interval must be trusted, and trusted masks come back byte for byte.
+- An untrusted frame's mask is the U-Net prediction plus post-processing. U is the mean of H / log 4 over a band
+  3 px either side of its contour, from 10 MC-dropout passes (seeded, so repeatable). U is null for an empty mask.
+
+First end-to-end results (ED/ES reference masks as anchors, 2026-11-12, Apple M5 on MPS):
+
+| Loop | LV cavity | Myocardium | Left atrium | Time per loop |
+|---|---|---|---|---|
+| patient0451 4CH, 21 propagated frames | 0.935 | 0.861 | 0.891 | 3.4–3.7 s |
+| patient0460 2CH, 16 propagated frames | 0.956 | 0.902 | 0.914 | 2.2–2.4 s |
+
+Mean Dice of the propagated frames against the reference masks; TC-EW-NF03 asks for at least 0.85. U stays
+between 0.38 and 0.46 on every frame (contour pixels are naturally uncertain), so R = 1 − U is about 0.6 and
+the starting threshold of 0.80 flags every frame. The per-structure threshold calibration of LLD 3.2 is still to do.
+
 ## Team rules
 - Never commit directly to `main`.
 - Create a branch for each task.

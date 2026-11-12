@@ -25,7 +25,7 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
 | `data/camus/database_nifti/` | CAMUS, 500 patients; `*_half_sequence.nii.gz` + `_gt` have a mask on every frame |
 | `data/pocus_covid19_ultrasound/`, `third_party/echonet-dynamic/` | Other datasets and reference code, unused by the platform |
 | `docs/design/` | LLD and test spec in Markdown, with their figures |
-| `services/inference/` | FastAPI inference service (M1, not built yet) |
+| `services/inference/` | FastAPI inference service (M1): `echowave_inference/` (config, images, quality, engine, app), `tests/`, `scripts/propagate_camus.py`; settings in a git-ignored `.env` |
 | `backend/` | ASP.NET Core solution (M2 to M4, not built yet) |
 | `src/shared_workspace/`, `tests/test_reservation_service.py`, `docs/REQUIREMENTS.md`, top half of `README.md`, project name in `pyproject.toml` | Starter-template leftovers. Cleanup is proposed; do not delete without the user's OK |
 | `Claude outputs/` | Untracked: original .docx files and the backend brief |
@@ -34,19 +34,23 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
 
 - Python 3.14 venv at `.venv`. Anaconda (`/opt/anaconda3`) is first on PATH; never use its `python`.
   Use `.venv/bin/python` or `source .venv/bin/activate`, and run from the repo root.
-- PyTorch 2.15 sees MPS (no CUDA). pytest is not installed yet; the existing tests use unittest.
+- PyTorch 2.15 sees MPS (no CUDA). pytest 9 runs every test; Starlette's test client uses httpx2 (not httpx).
+- `ultrasound` and `echowave_inference` are editable installs (`pip install -e . -e services/inference`).
 - Not installed (checked 2026-11-12): .NET SDK, PostgreSQL, Docker, Homebrew, git-lfs. pandoc 2.12 comes from Anaconda.
 - The shell is zsh: an unmatched glob is an error, and `$var:r` is a modifier, so write `${var}`.
 
 ## How to run
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v                      # existing tests (19)
+.venv/bin/python -m pytest                                              # all tests (74); CAMUS ones skip without data/model
 .venv/bin/python -m ultrasound.evaluate                                 # test-set Dice/IoU -> outputs/
 .venv/bin/python -m ultrasound.train --epochs 40 --out models/new.pt    # refuses to overwrite without --overwrite
+.venv/bin/python -m echowave_inference                                  # inference service on 127.0.0.1:8000
+.venv/bin/python services/inference/scripts/propagate_camus.py --patient patient0451 --view 4CH --structure all
 ```
 
-The inference service (M1) and the backend (M2 to M4) get their own commands here once they exist.
+The service reads `services/inference/.env` (copy `.env.example`; the key needs 16+ characters). Start it in the
+background before the script; stop it afterwards. The backend (M2 to M4) gets its commands here once it exists.
 
 ## Rules
 
@@ -116,6 +120,12 @@ A failed or cancelled run changes nothing. RC03: trusted 4 and 14, reject 8 → 
 
 ## Milestones (this phase)
 
-- M1 Python inference service. M2 .NET solution and domain rules. M3 EF Core, migration, file store, Python
-  client, job worker. M4 first API slice (sign-in, dataset, task, upload, anchors, propagation, frame results).
+- M1 Python inference service: **done** (2026-11-12). Mean Dice of propagated frames 0.86 to 0.96 on two test loops.
+  U is 0.38 to 0.46 on every frame, so R = 1 - U is about 0.6 and the 0.80 starting threshold flags everything:
+  the per-structure threshold calibration of LLD 3.2 is still to do.
+- M2 .NET solution and domain rules (waiting for the .NET version decision and SDK install). M3 EF Core, migration,
+  file store, Python client, job worker (needs PostgreSQL 16). M4 first API slice (sign-in, dataset, task, upload,
+  anchors, propagation, frame results).
+- Open LLD questions for the user: flag reason on unflagged frames (QA01), reason for an empty mask, an endpoint
+  for "Annotator opens the loop", and a frame-scores endpoint.
 - Not in this phase: WPF client, review/approval/export endpoints, SAM 2, ONNX, the school server, deployment.
