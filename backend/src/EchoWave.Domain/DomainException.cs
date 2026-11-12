@@ -35,6 +35,9 @@ public enum ErrorCode
 
     /// <summary>A failing approval check, or an export before approval.</summary>
     E10,
+
+    /// <summary>The dataset, loop, frame, task, user or job does not exist.</summary>
+    NotFound,
 }
 
 /// <summary>What kind of failure it is, so the API can choose the HTTP status.</summary>
@@ -43,6 +46,7 @@ public enum ErrorKind
     Invalid,
     Unauthorized,
     Forbidden,
+    NotFound,
     Conflict,
     Unavailable,
 }
@@ -62,6 +66,13 @@ public sealed class DomainException(
 
     public static DomainException Invalid(string message, IReadOnlyDictionary<string, object?>? details = null) =>
         new(ErrorCode.Validation, ErrorKind.Invalid, message, details);
+
+    public static DomainException NotFound(string what) => new(ErrorCode.NotFound, ErrorKind.NotFound, $"{what} was not found.");
+
+    /// <summary>E07, with the LLD's message and the cause in the details.</summary>
+    public static DomainException ServiceUnavailable(string reason) =>
+        new(ErrorCode.E07, ErrorKind.Unavailable, "Propagation service not available.",
+            new Dictionary<string, object?> { ["reason"] = reason });
 
     /// <summary>E02 for the wrong person or role (403), with the LLD's message.</summary>
     public static DomainException RoleNotAllowed(string? reason = null) =>
