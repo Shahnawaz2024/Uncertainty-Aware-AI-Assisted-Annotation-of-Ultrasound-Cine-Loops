@@ -1,7 +1,10 @@
 """Tests for the CAMUS segmentation pipeline (metrics, post-processing, overlays, model, data)."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
+import nibabel as nib
 import numpy as np
 import torch
 
@@ -105,6 +108,22 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(tuple(logits.shape), (2, 4, 64, 64))
         loss = segmentation_loss(logits, torch.randint(0, 4, (2, 64, 64)))
         self.assertTrue(torch.isfinite(loss))
+
+
+class NiftiReaderTests(unittest.TestCase):
+    def test_read_nifti_returns_upright_frames_and_sequences(self) -> None:
+        rng = np.random.default_rng(0)
+        frame = rng.integers(0, 256, size=(5, 7), dtype=np.uint8)  # (H, W)
+        sequence = rng.integers(0, 256, size=(3, 5, 7), dtype=np.uint8)  # (T, H, W)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, upright in (("frame.nii.gz", frame), ("sequence.nii.gz", sequence)):
+                # NIfTI stores (width, height[, time]), as the CAMUS files do.
+                stored = upright.T if upright.ndim == 2 else np.transpose(upright, (2, 1, 0))
+                path = Path(tmp) / name
+                nib.save(nib.Nifti1Image(stored, np.eye(4)), path)
+                result = camus.read_nifti(path)
+                self.assertEqual(result.dtype, np.uint8)
+                np.testing.assert_array_equal(result, upright)
 
 
 @unittest.skipUnless((camus.DEFAULT_ROOT / "patient0001").exists(), "CAMUS data not present")
