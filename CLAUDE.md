@@ -25,8 +25,9 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
 | `data/camus/database_nifti/` | CAMUS, 500 patients; `*_half_sequence.nii.gz` + `_gt` have a mask on every frame |
 | `data/pocus_covid19_ultrasound/`, `third_party/echonet-dynamic/` | Other datasets and reference code, unused by the platform |
 | `docs/design/` | LLD and test spec in Markdown, with their figures |
-| `services/inference/` | FastAPI inference service (M1): `echowave_inference/` (config, images, quality, engine, app), `tests/`, `scripts/propagate_camus.py`; settings in a git-ignored `.env` |
-| `backend/` | ASP.NET Core solution (M2 to M4, not built yet) |
+| `services/inference/` | FastAPI inference service (M1): `echowave_inference/` (config, images, quality, engine, app), `tests/`, `scripts/` (`propagate_camus.py`, `calibrate_threshold.py`); settings in a git-ignored `.env` |
+| `backend/` | `EchoWave.sln` (.NET 10): `src/EchoWave.Domain` (entities, rules), `.Application` (`IPropagationService`), `.Infrastructure` (empty until M3), `.Api` (no endpoints until M4), `tests/EchoWave.Tests` (xUnit) |
+| `docs/design/DECISIONS.md` | Decisions taken where the LLD was silent, the open question for M3, the U calibration finding |
 | `src/shared_workspace/`, `tests/test_reservation_service.py`, `docs/REQUIREMENTS.md`, top half of `README.md`, project name in `pyproject.toml` | Starter-template leftovers. Cleanup is proposed; do not delete without the user's OK |
 | `Claude outputs/` | Untracked: original .docx files and the backend brief |
 
@@ -36,7 +37,10 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
   Use `.venv/bin/python` or `source .venv/bin/activate`, and run from the repo root.
 - PyTorch 2.15 sees MPS (no CUDA). pytest 9 runs every test; Starlette's test client uses httpx2 (not httpx).
 - `ultrasound` and `echowave_inference` are editable installs (`pip install -e . -e services/inference`).
-- Not installed (checked 2026-11-12): .NET SDK, PostgreSQL, Docker, Homebrew, git-lfs. pandoc 2.12 comes from Anaconda.
+- .NET SDK 10.0.404 in `~/.dotnet`, **not on PATH** (the user may add `DOTNET_ROOT` and PATH lines to
+  `~/.zshrc`; Claude must not edit that file). Call `~/.dotnet/dotnet` with
+  `DOTNET_ROOT=$HOME/.dotnet DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1`.
+- Not installed (checked 2026-11-12): PostgreSQL, Docker, Homebrew, git-lfs. pandoc 2.12 comes from Anaconda.
 - The shell is zsh: an unmatched glob is an error, and `$var:r` is a modifier, so write `${var}`.
 
 ## How to run
@@ -50,7 +54,11 @@ Design source of truth: the LLD, `docs/design/EchoWave_Low_Level_Design.md` (con
 ```
 
 The service reads `services/inference/.env` (copy `.env.example`; the key needs 16+ characters). Start it in the
-background before the script; stop it afterwards. The backend (M2 to M4) gets its commands here once it exists.
+background before the script; stop it afterwards. `calibrate_threshold.py` takes about 10 minutes (`--limit 1` for a check).
+
+```bash
+cd backend && ~/.dotnet/dotnet build EchoWave.sln && ~/.dotnet/dotnet test EchoWave.sln   # 96 domain tests
+```
 
 ## Rules
 
@@ -73,7 +81,7 @@ background before the script; stop it afterwards. The backend (M2 to M4) gets it
 
 ## Design rules (from the LLD)
 
-**Architecture.** ASP.NET Core Web API (.NET 8 in the LLD; version still to be confirmed) in four projects:
+**Architecture.** ASP.NET Core Web API (.NET 10; the LLD says .NET 8, out of support since 2026-11-10) in four projects:
 Api (controllers), Application (services and interfaces), Domain (entities and rules), Infrastructure
 (EF Core with PostgreSQL 16, file storage, Python client, background worker), plus `EchoWave.Tests` (xUnit).
 The WPF client (later, on Windows) talks only to the API: REST/JSON under `/api` with a JWT bearer token.
@@ -120,12 +128,11 @@ A failed or cancelled run changes nothing. RC03: trusted 4 and 14, reject 8 → 
 
 ## Milestones (this phase)
 
-- M1 Python inference service: **done** (2026-11-12). Mean Dice of propagated frames 0.86 to 0.96 on two test loops.
-  U is 0.38 to 0.46 on every frame, so R = 1 - U is about 0.6 and the 0.80 starting threshold flags everything:
-  the per-structure threshold calibration of LLD 3.2 is still to do.
-- M2 .NET solution and domain rules (waiting for the .NET version decision and SDK install). M3 EF Core, migration,
-  file store, Python client, job worker (needs PostgreSQL 16). M4 first API slice (sign-in, dataset, task, upload,
-  anchors, propagation, frame results).
-- Open LLD questions for the user: flag reason on unflagged frames (QA01), reason for an empty mask, an endpoint
-  for "Annotator opens the loop", and a frame-scores endpoint.
+- M1 Python inference service: **done** (2026-11-12). Test-split mean Dice of propagated frames: LV 0.934,
+  myocardium 0.878, LA 0.891. Calibration: U is a weak error signal; thresholds stay 0.80 (see DECISIONS.md).
+- M2 .NET solution and domain rules: **done** (2026-11-12), 96 xUnit tests. Where the LLD was silent, the user
+  said "whatever is better"; the choices are in `docs/design/DECISIONS.md`.
+- M3 EF Core, migration, file store, Python client, job worker: needs PostgreSQL 16 (ask how to run it) and a
+  decision on mask revision paths (DECISIONS.md). M4 first API slice (sign-in, dataset, task, upload, anchors,
+  propagation, frame results).
 - Not in this phase: WPF client, review/approval/export endpoints, SAM 2, ONNX, the school server, deployment.

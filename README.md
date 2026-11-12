@@ -124,8 +124,35 @@ First end-to-end results (ED/ES reference masks as anchors, 2026-11-12, Apple M5
 | patient0460 2CH, 16 propagated frames | 0.956 | 0.902 | 0.914 | 2.2–2.4 s |
 
 Mean Dice of the propagated frames against the reference masks; TC-EW-NF03 asks for at least 0.85. U stays
-between 0.38 and 0.46 on every frame (contour pixels are naturally uncertain), so R = 1 − U is about 0.6 and
-the starting threshold of 0.80 flags every frame. The per-structure threshold calibration of LLD 3.2 is still to do.
+between 0.32 and 0.66 (contour pixels are naturally uncertain), so R = 1 − U is about 0.6 and the starting
+threshold of 0.80 flags every frame.
+
+`python services/inference/scripts/calibrate_threshold.py` runs the calibration of LLD 3.2 on the validation
+patients and checks it on the test patients (about 10 minutes; results in `outputs/calibration/`). On the test
+patients the propagated frames reach mean Dice 0.934 (LV cavity), 0.878 (myocardium) and 0.891 (left atrium),
+but U ranks good and bad frames only weakly: catching 90% of the bad frames would send 52% (left atrium) to 76%
+(myocardium) of all frames to review. The table and the open choices are in
+[`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
+
+## Backend (`backend/`)
+ASP.NET Core on .NET 10 in the four projects of LLD 5.1, plus tests. The LLD says .NET 8, which went out of
+support on 10 November 2026.
+
+| Project | Holds |
+|---|---|
+| `EchoWave.Domain` | Entities (LLD 6.1, 9.2) and rules: loop states, permitted actions and versions (6.3), score and flags (3.2), re-propagation and the review queue, anchors, error codes E01–E10 (11.1) |
+| `EchoWave.Application` | Services and interfaces, starting with `IPropagationService` (5.5) |
+| `EchoWave.Infrastructure` | EF Core with PostgreSQL, file storage, the inference client, the job worker (M3) |
+| `EchoWave.Api` | Controllers and JWT sign-in (M4) |
+| `EchoWave.Tests` | xUnit tests, including the values of TC-EW-QA01, QA04, RC03 and NF04 |
+
+```bash
+cd backend
+dotnet build EchoWave.sln
+dotnet test EchoWave.sln
+```
+The .NET 10 SDK can be installed with Microsoft's installer or `dotnet-install.sh`. Decisions taken where the LLD
+was silent are listed in [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
 
 ## Team rules
 - Never commit directly to `main`.
