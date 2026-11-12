@@ -15,13 +15,18 @@ these, fold it into the LLD. If you disagree, change the code to match the team'
 | 8 | Anchor proposal order | When several intervals hold more than 25% of the change, the one with the most change gets the next anchor | LLD 3.2 does not give an order | `AnchorProposal.Propose` |
 | 9 | Inference service reply | JSON with each mask as a base64 PNG; headers `X-Service-Key` and `X-Request-Id` | LLD 10.2 fixes the request (multipart) but not the reply or the header names | `services/inference/` |
 | 10 | U-Net mask and U | Mask: the usual prediction plus post-processing (as in the reported Dice). U: 10 MC-dropout passes, seeded so a run is repeatable | LLD 3.2 defines U but not which pass gives the mask | `UNetEngine.segment_all` |
+| 11 | Mask revision paths | Working revisions keep `masks/{frame}/r0001.png`; review revisions of version vN go to `masks/{frame}/v{n}/r0001.png` | Both scopes number revisions from 1, so the LLD path alone would collide | `ArtifactPaths.Mask` |
+| 12 | Propagated masks on disk | A propagated revision points at the job's output file (`jobs/{jobId}/fused/000005.png`) instead of a copy under `masks/` | The file is already immutable; a copy would add nothing | `PropagationJobRunner` |
+| 13 | Upload | One loop per request: a NIfTI file, or the PNG/JPEG frames of one loop ordered by file name. MPEG is refused with E03 for now | MPEG decoding in the API needs a video decoder (FFmpeg), not yet chosen | `CatalogService.UploadLoopAsync` |
+| 14 | Propagation without saved anchors | The first and last frames are used as the anchors | LLD 3.2: they are always anchors | `PropagationJobService.StartAsync` |
+| 15 | Order of the propagation gate | Role and status (E02, E09), then anchor masks (E05), then an active job (E06), then service readiness (E07) | The cheapest checks first; the service is contacted last | `PropagationJobService.StartAsync` |
+| 16 | Local database | PostgreSQL 16 from conda-forge in `~/.echowave` (no Docker or Homebrew on the team Mac); secrets in `dotnet user-secrets` | Needs no administrator rights; any PostgreSQL 16 server works | `backend/scripts/dev-db.sh` |
 
-## Open: needs a decision before M3
+## Not built yet (later phases)
 
-- **Mask revision paths.** LLD 9.5 stores revisions as `masks/{frame}/r0001.png`, but a frame can have a working
-  annotation and a review annotation (for vN), each numbering its revisions from 1, so the paths collide. Options:
-  number revisions per frame across both scopes, or put the scope in the path (for example
-  `masks/{frame}/review-v1/r0001.png`).
+- Review, return, approval and export endpoints (UC-17 to UC-23), and the reviewer's corrections in the review scope.
+- Idempotency-Key handling (LLD 11.2), auto-save of drawings, the anchor proposal endpoint (the rule exists in the
+  domain), ROI-box saving, MPEG upload, and SAM 2 / MedSAM2 with forward and backward agreement A.
 
 ## Finding: the U-Net's uncertainty is a weak error signal
 

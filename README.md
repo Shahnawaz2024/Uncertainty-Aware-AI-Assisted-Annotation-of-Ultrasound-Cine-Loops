@@ -104,24 +104,58 @@ but U ranks good and bad frames only weakly: catching 90% of the bad frames woul
 [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
 
 ## Backend (`backend/`)
-ASP.NET Core on .NET 10 in the four projects of LLD 5.1, plus tests. The LLD says .NET 8, which went out of
-support on 10 November 2026.
+ASP.NET Core Web API on .NET 10 in the four projects of LLD 5.1, with EF Core 10 on PostgreSQL 16. (The LLD says
+.NET 8, which went out of support on 10 November 2026.)
 
 | Project | Holds |
 |---|---|
 | `EchoWave.Domain` | Entities (LLD 6.1, 9.2) and rules: loop states, permitted actions and versions (6.3), score and flags (3.2), re-propagation and the review queue, anchors, error codes E01–E10 (11.1) |
-| `EchoWave.Application` | Services and interfaces, starting with `IPropagationService` (5.5) |
-| `EchoWave.Infrastructure` | EF Core with PostgreSQL, file storage, the inference client, the job worker (M3) |
-| `EchoWave.Api` | Controllers and JWT sign-in (M4) |
-| `EchoWave.Tests` | xUnit tests, including the values of TC-EW-QA01, QA04, RC03 and NF04 |
+| `EchoWave.Application` | The services of each step, `IPropagationService` (5.5) and the propagation job runner |
+| `EchoWave.Infrastructure` | EF Core model and migrations, file store, inference-service client, background worker |
+| `EchoWave.Api` | Controllers, JWT sign-in with the three roles, errors as `{code, message, details}` |
+| `EchoWave.Tests` | xUnit: domain rules, infrastructure, and the API slice against PostgreSQL |
+
+### Run it locally
+Once: a PostgreSQL 16 server (on the team Mac, a conda-forge copy in `~/.echowave`), and these user secrets for the
+API (`dotnet user-secrets set "<key>" "<value>" --project backend/src/EchoWave.Api`): `ConnectionStrings:EchoWave`,
+`ConnectionStrings:EchoWaveTests`, `InferenceService:ServiceKey` (the key in `services/inference/.env`),
+`Jwt:SigningKey` (32+ characters) and `Seed:Passwords:Manager`, `:Annotator`, `:Reviewer`.
 
 ```bash
-cd backend
-dotnet build EchoWave.sln
-dotnet test EchoWave.sln
+backend/scripts/dev-db.sh start                                       # PostgreSQL on localhost:5432
+python -m echowave_inference                                          # inference service, 127.0.0.1:8000
+dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, http://localhost:5278
+python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity
+dotnet test backend/EchoWave.sln                                      # 125 tests; database tests skip without PostgreSQL
 ```
-The .NET 10 SDK can be installed with Microsoft's installer or `dotnet-install.sh`. Decisions taken where the LLD
-was silent are listed in [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
+In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
+[`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
+
+### Endpoints of the first slice (under `/api`, with a JWT bearer token)
+| Method and path | Who | Purpose |
+|---|---|---|
+| `POST /auth/login` | anyone | Sign in; returns the token |
+| `GET /users` | Manager | Accounts, to choose a task's people |
+| `POST /datasets`, `GET /datasets` | Manager | Create and list datasets |
+| `POST /datasets/{id}/cine-loops` | Manager | Upload one loop: a NIfTI file (decoded by the inference service) or PNG/JPEG frames |
+| `POST /tasks`, `GET /tasks` | Manager; everyone | Create a task with its loops; list my tasks |
+| `GET /cine-loops/{id}` | assigned | The loop and its anchors |
+| `POST /cine-loops/{id}/open` | Annotator | Not started → In progress |
+| `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set (the first and last frames always) |
+| `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator | Save a mask (PNG body) as a new revision |
+| `POST /cine-loops/{id}/propagation-jobs` | Annotator | Run propagation: 202 with the job |
+| `GET`, `DELETE /propagation-jobs/{id}` | assigned | Job status; cancel |
+| `GET /cine-loops/{id}/frames` | assigned | Each frame's anchor mark, current mask, U, A, R, flag and reason |
+| `GET /cine-loops/{id}/frames/{n}/image`, `.../mask` | assigned | Frame and mask PNGs |
+| `GET /propagation-service/status` | anyone | Model, version, device and readiness |
+
+Errors are `{code, message, details}` with the codes of LLD 11.1: E01 401, E02 403 or 409, E03 and E04 400, E05 and
+E06 409, E07 503, plus `Validation` (400 or 409) and `NotFound` (404).
+
+First end-to-end run (2026-11-12, patient0451 4CH, LV cavity, the ED and ES reference masks as anchors): the NIfTI
+was decoded through `/v1/decode`, the job stored 21 propagated masks in 6.9 s, the anchors stayed unchanged, the mean
+Dice was 0.935, every frame got U, R = 1 − U and the reason Agreement unavailable, and one request id ran through the
+logs of both services. Choices made where the LLD was silent are in [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
 
 ## Team rules
 - Never commit directly to `main`; create a branch for each task and open a Pull Request into `main`.
