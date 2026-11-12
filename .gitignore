@@ -19,3 +19,10 @@ venv/
 # Trained models and generated results
 models/
 outputs/
+
+# .NET build output and local files
+bin/
+obj/
+TestResults/
+.vs/
+*.user

@@ -1,0 +1,8 @@
+@EchoWave.Api_HostAddress = http://localhost:5278
+
+# The API has no endpoints yet; the first API slice (M4) adds them and a request for each step.
+# The OpenAPI document of the running API:
+GET {{EchoWave.Api_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
