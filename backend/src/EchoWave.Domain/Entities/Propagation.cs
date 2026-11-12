@@ -90,9 +90,9 @@ public sealed class PropagationJob
         StartedAt = at;
     }
 
-    /// <summary>The next interval to run, or null when none is left or cancel was requested.</summary>
+    /// <summary>The next interval to run in frame order, or null when none is left or cancel was requested.</summary>
     public PropagationInterval? NextInterval() =>
-        CancelRequested ? null : _intervals.FirstOrDefault(interval => interval.Status == IntervalStatus.Pending);
+        CancelRequested ? null : _intervals.Where(interval => interval.Status == IntervalStatus.Pending).MinBy(interval => interval.Start);
 
     /// <summary>Cancel takes effect between intervals (LLD 11.2); a job that has not started is cancelled at once.</summary>
     public void RequestCancel(DateTimeOffset at)

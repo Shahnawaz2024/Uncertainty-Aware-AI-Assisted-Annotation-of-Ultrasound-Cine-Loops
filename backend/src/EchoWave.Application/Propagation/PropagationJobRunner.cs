@@ -69,7 +69,7 @@ public sealed class PropagationJobRunner(
             "Job {JobId}: {Purpose} of loop {LoopId}, {Intervals} interval(s), structure {Structure}, threshold {Threshold}",
             job.Id, job.Purpose, run.Loop.Id, job.Intervals.Count, run.Task.TargetStructure, run.Threshold);
 
-        foreach (var interval in job.Intervals.Where(i => i.Status == IntervalStatus.Pending).Select(i => i.Frames).ToList())
+        foreach (var interval in job.Intervals.Where(i => i.Status == IntervalStatus.Pending).OrderBy(i => i.Start).Select(i => i.Frames).ToList())
         {
             if (await CancelRequestedAsync(job.Id, ct))
             {
