@@ -87,7 +87,7 @@ public sealed class DatabaseFixture : IAsyncLifetime
 public sealed class DatabaseCollection : ICollectionFixture<DatabaseFixture>;
 
 /// <summary>An artifact store in a temporary folder, removed afterwards.</summary>
-internal sealed class TempStore : IDisposable
+public sealed class TempStore : IDisposable
 {
     public TempStore()
     {
@@ -141,7 +141,7 @@ internal static class Images
 }
 
 /// <summary>Stands in for the inference service: a rectangle on every untrusted frame with a fixed U, or an E07.</summary>
-internal sealed class FakePropagationService(int width, int height) : IPropagationService
+public sealed class FakePropagationService(int width, int height) : IPropagationService
 {
     public List<PropagationRequest> Requests { get; } = [];
 
@@ -152,23 +152,37 @@ internal sealed class FakePropagationService(int width, int height) : IPropagati
     /// <summary>The 1-based call that fails with "Propagation service not available.", or 0 for none.</summary>
     public int FailOnCall { get; set; }
 
-    public Task<PropagationResult> PropagateAsync(PropagationRequest request, IProgress<PropagationProgress>? progress, CancellationToken ct)
+    /// <summary>False makes /v1/health report "not ready".</summary>
+    public bool Ready { get; set; } = true;
+
+    /// <summary>When set, each request waits for it, which keeps a job running.</summary>
+    public TaskCompletionSource? Hold { get; set; }
+
+    public async Task<PropagationResult> PropagateAsync(PropagationRequest request, IProgress<PropagationProgress>? progress, CancellationToken ct)
     {
-        Requests.Add(request);
-        if (Requests.Count == FailOnCall)
+        lock (Requests)
         {
-            throw DomainException.ServiceUnavailable("The test service is switched off.");
+            Requests.Add(request);
+            if (Requests.Count == FailOnCall)
+            {
+                throw DomainException.ServiceUnavailable("The test service is switched off.");
+            }
+        }
+
+        if (Hold is { } hold)
+        {
+            await hold.Task.WaitAsync(ct);
         }
 
         var trusted = request.Trusted.Select(mask => mask.FrameIndex).ToHashSet();
         var frames = Enumerable.Range(request.Start, request.End - request.Start + 1).Select(index => trusted.Contains(index)
             ? new PropagatedFrame(index, true, [], 0, null, null)
             : new PropagatedFrame(index, false, Images.Mask(width, height, EmptyFrames.Contains(index)), 1, Uncertainty, null)).ToList();
-        return Task.FromResult(new PropagationResult("camus-unet", "testmodel001", "cpu", FusionMethod.Independent, frames, TimeSpan.Zero));
+        return new PropagationResult("camus-unet", "testmodel001", "cpu", FusionMethod.Independent, frames, TimeSpan.Zero);
     }
 
     public Task<PropagationServiceStatus> GetStatusAsync(CancellationToken ct) =>
-        Task.FromResult(new PropagationServiceStatus("camus-unet", "testmodel001", "cpu", Ready: true, Busy: false));
+        Task.FromResult(new PropagationServiceStatus("camus-unet", "testmodel001", "cpu", Ready, Busy: false));
 }
 
 /// <summary>A loop of 10 frames (32 x 24) in an LV-cavity task, opened, with anchors 0, 5 and 9 drawn by hand.</summary>
