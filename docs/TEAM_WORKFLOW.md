@@ -2,7 +2,21 @@
 
 ## Branches
 - `main`: the reviewed, working version.
-- `feature/<short-task-name>`, `fix/<...>`, `data/<...>`: one branch per task, merged into `main` by Pull Request.
+- `feature/<short-task-name>` and `fix/<...>`: one branch per task, merged into `main` by Pull Request. Datasets never go into a branch.
+
+## Datasets are not in git (since 16 November 2026)
+The datasets were taken out of the history of the feature branches; see "Getting the data" in the README. If you
+have an older copy of `feature/backend-skeleton` or `feature/camus-segmentation-baseline`, the simplest way is a fresh
+clone with your `data/` folder copied into it. To update in place instead, commit or stash your own work first; these
+commands keep every file on disk, including `data/`:
+```bash
+git fetch origin --prune
+git switch feature/backend-skeleton
+git reset --soft origin/feature/backend-skeleton   # move the branch; files stay as they are
+git reset                                          # data/ becomes untracked (and ignored)
+git checkout -- .                                  # bring tracked files in line with the branch
+```
+Do not use `git reset --hard` here: it would delete the dataset files from your disk.
 
 ## Each member's workflow
 ```bash

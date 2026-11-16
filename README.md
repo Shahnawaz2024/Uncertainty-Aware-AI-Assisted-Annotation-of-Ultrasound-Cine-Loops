@@ -45,7 +45,8 @@ or copy it from a teammate. Tests that need the data or the model skip themselve
 Open the repository folder and install the recommended extensions when VS Code offers them (Python, Pylance,
 C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
 
-- **Terminal > Run Task:** `Start everything` (database, inference service, API), `Check: CAMUS loop end to end`,
+- **Terminal > Run Task:** `Start everything` (database, inference service, API), `Check: CAMUS loop end to end`
+  (asks for patient, view and structure, then writes a review report to `outputs/review/` that opens as a preview),
   `Test: everything` (type check, Python tests, .NET tests), `Build: backend` (Cmd+Shift+B), and each part alone.
 - **Run and Debug (F5):** `Debug: inference service + API` (starts the database first), each service alone, the
   end-to-end check, or the current Python file.
@@ -156,7 +157,7 @@ API (`dotnet user-secrets set "<key>" "<value>" --project backend/src/EchoWave.A
 backend/scripts/dev-db.sh start                                       # PostgreSQL on localhost:5432
 python -m echowave_inference                                          # inference service, 127.0.0.1:8000
 dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, http://localhost:5278
-python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity
+python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 dotnet test backend/EchoWave.sln                                      # 125 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
