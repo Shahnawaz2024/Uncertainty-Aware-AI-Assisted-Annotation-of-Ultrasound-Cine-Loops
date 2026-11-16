@@ -1,0 +1,103 @@
+{
+    // Terminal > Run Task... (or Cmd+Shift+B to build, "Run Test Task" for all tests).
+    // Python tasks use the interpreter VS Code has selected (.venv); dotnet comes from PATH.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Database: start",
+            "detail": "Local PostgreSQL 16 on localhost:5432 (macOS, ~/.echowave)",
+            "type": "shell",
+            "command": "backend/scripts/dev-db.sh start",
+            "problemMatcher": []
+        },
+        {
+            "label": "Database: status",
+            "type": "shell",
+            "command": "backend/scripts/dev-db.sh status",
+            "problemMatcher": []
+        },
+        {
+            "label": "Inference service: start",
+            "detail": "FastAPI + U-Net on 127.0.0.1:8000; stop with the trash icon in its terminal",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["-m", "echowave_inference"],
+            "isBackground": true,
+            "presentation": { "panel": "dedicated", "group": "services" },
+            "problemMatcher": {
+                "owner": "echowave-inference",
+                "pattern": { "regexp": "^__never__$" },
+                "background": { "activeBegin": true, "beginsPattern": "Started server process", "endsPattern": "Uvicorn running on" }
+            }
+        },
+        {
+            "label": "API: start",
+            "detail": "ASP.NET Core API on http://localhost:5278 (Development: migrates the database, seeds the accounts)",
+            "type": "shell",
+            "command": "dotnet",
+            "args": ["run", "--project", "backend/src/EchoWave.Api", "--launch-profile", "http"],
+            "isBackground": true,
+            "presentation": { "panel": "dedicated", "group": "services" },
+            "problemMatcher": {
+                "owner": "echowave-api",
+                "pattern": { "regexp": "^__never__$" },
+                "background": { "activeBegin": true, "beginsPattern": "Building", "endsPattern": "Now listening on" }
+            }
+        },
+        {
+            "label": "Start everything",
+            "detail": "Database, inference service and API, in that order",
+            "dependsOrder": "sequence",
+            "dependsOn": ["Database: start", "Inference service: start", "API: start"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Check: CAMUS loop end to end",
+            "detail": "Upload, task, ED/ES anchors, propagation, then check every stored mask, U, R and flag (needs Start everything)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["backend/scripts/run_camus_loop.py", "--patient", "patient0451", "--view", "4CH", "--structure", "LVCavity"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Build: backend",
+            "type": "shell",
+            "command": "dotnet",
+            "args": ["build", "backend/EchoWave.sln"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Test: Python",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["-m", "pytest"],
+            "group": "test",
+            "problemMatcher": []
+        },
+        {
+            "label": "Test: .NET",
+            "detail": "Database tests skip when PostgreSQL is not running",
+            "type": "shell",
+            "command": "dotnet",
+            "args": ["test", "backend/EchoWave.sln"],
+            "group": "test",
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Type check: Python",
+            "detail": "pyright, the engine behind Pylance, with the settings in pyproject.toml",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["-m", "pyright"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Test: everything",
+            "dependsOrder": "sequence",
+            "dependsOn": ["Type check: Python", "Test: Python", "Test: .NET"],
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        }
+    ]
+}

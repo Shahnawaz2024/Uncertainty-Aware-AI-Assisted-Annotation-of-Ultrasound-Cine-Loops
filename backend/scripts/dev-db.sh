@@ -10,6 +10,10 @@ DATA="${ECHOWAVE_PG_DATA:-$HOME/.echowave/pgdata16}"
 
 case "${1:-status}" in
   start)
+    if "$PG/pg_ctl" -D "$DATA" status >/dev/null 2>&1; then
+      echo "PostgreSQL is already running."
+      exit 0
+    fi
     "$PG/pg_ctl" -D "$DATA" -l "$HOME/.echowave/postgres16.log" \
       -o "-c listen_addresses=localhost -p 5432 -k $HOME/.echowave" -w start
     ;;
