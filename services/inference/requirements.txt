@@ -8,3 +8,5 @@ python-multipart==0.0.33
 # HTTP client for the CAMUS script and the FastAPI test client
 httpx2==2.16.0
 pytest==9.2.0
+# Type checking, the same engine as Pylance in VS Code: pyright
+pyright[nodejs]==1.1.414

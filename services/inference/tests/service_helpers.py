@@ -3,6 +3,7 @@
 import base64
 import gzip
 import json
+from typing import cast
 
 import cv2
 import nibabel as nib
@@ -71,7 +72,7 @@ def propagate_request(
 def decode_b64_png(text: str) -> NDArray[np.uint8]:
     image = cv2.imdecode(np.frombuffer(base64.b64decode(text), np.uint8), cv2.IMREAD_UNCHANGED)
     assert image is not None, "not a PNG"
-    return image
+    return cast(NDArray[np.uint8], image)
 
 
 def nifti_bytes(upright: np.ndarray, compress: bool = True) -> bytes:

@@ -18,3 +18,13 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "services/inference/tests"]
 pythonpath = ["services/inference/tests"]
+
+# Read by Pylance in VS Code and by `pyright` on the command line, so both report the same problems.
+[tool.pyright]
+include = ["src", "tests", "services/inference", "backend/scripts"]
+exclude = ["**/__pycache__", "**/*.egg-info", "data", "third_party", "outputs", "models"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.14"
+typeCheckingMode = "standard"
+extraPaths = ["src", "services/inference", "services/inference/tests"]

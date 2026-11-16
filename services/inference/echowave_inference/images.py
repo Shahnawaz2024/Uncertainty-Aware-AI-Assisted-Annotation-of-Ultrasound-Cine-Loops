@@ -2,6 +2,7 @@
 
 import tempfile
 from pathlib import Path
+from typing import cast
 
 import cv2
 import numpy as np
@@ -30,7 +31,7 @@ def decode_png(data: bytes, what: str) -> NDArray[np.uint8]:
         raise invalid(f"{what} could not be decoded.")
     if image.ndim != 2 or image.dtype != np.uint8:
         raise invalid(f"{what} must be an 8-bit grayscale PNG.", shape=list(image.shape), dtype=str(image.dtype))
-    return image
+    return cast(NDArray[np.uint8], image)  # checked just above
 
 
 def encode_png(image: np.ndarray) -> bytes:

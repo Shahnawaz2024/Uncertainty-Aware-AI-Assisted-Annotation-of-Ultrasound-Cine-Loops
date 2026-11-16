@@ -19,6 +19,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import cv2
 import httpx2
@@ -47,7 +48,8 @@ def password(role: str) -> str:
     return value
 
 
-def check(response: httpx2.Response, expected: int) -> dict | list:
+def check(response: httpx2.Response, expected: int) -> Any:
+    """The JSON body, after checking the status (exits with the error otherwise)."""
     if response.status_code != expected:
         sys.exit(f"{response.request.method} {response.request.url.path} answered {response.status_code}: {response.text}")
     return response.json() if response.content else {}

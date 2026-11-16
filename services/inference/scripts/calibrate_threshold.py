@@ -17,6 +17,7 @@ import csv
 import math
 import time
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -84,7 +85,8 @@ def describe(rows: list[dict], threshold: float | None) -> dict:
     scores = [-1.0 if r["score"] is None else r["score"] for r in rows]
     dices = [r["dice"] for r in rows]
     bad = [r for r in rows if r["dice"] < BAD_DICE]
-    rho = spearmanr(scores, dices).statistic if len(set(scores)) > 1 else float("nan")
+    # scipy has no type hints; the first item of the result is the correlation.
+    rho = float(cast(float, spearmanr(scores, dices)[0])) if len(set(scores)) > 1 else float("nan")
     result = {
         "frames": len(rows), "mean_dice": float(np.mean(dices)), "bad": len(bad), "rho": float(rho),
         "u_range": (min(r["uncertainty"] for r in rows if r["uncertainty"] is not None),

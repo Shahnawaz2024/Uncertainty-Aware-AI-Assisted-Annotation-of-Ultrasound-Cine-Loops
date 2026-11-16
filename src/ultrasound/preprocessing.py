@@ -46,7 +46,8 @@ def sector_mask(image: np.ndarray, threshold: int = 1) -> np.ndarray:
     """
     # Opening removes specks and thin text/scale-bar strokes before picking the fan.
     fov = ndimage.binary_opening(image >= threshold, structure=np.ones((3, 3)), iterations=2)
-    labels, count = label_components(fov)
+    # scipy has no type hints; binary_opening returns a boolean array.
+    labels, count = label_components(cast(NDArray[np.bool_], fov))
     if count == 0:
         return fov
     largest = np.argmax(np.bincount(labels.ravel())[1:]) + 1
