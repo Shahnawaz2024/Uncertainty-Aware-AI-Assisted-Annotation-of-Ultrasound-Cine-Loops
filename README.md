@@ -29,6 +29,25 @@ pip install -e . -e services/inference
 python -m pytest
 ```
 
+## Working in VS Code
+Open the repository folder and install the recommended extensions when VS Code offers them (Python, Pylance,
+C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
+
+- **Terminal > Run Task:** `Start everything` (database, inference service, API), `Check: CAMUS loop end to end`,
+  `Test: everything` (type check, Python tests, .NET tests), `Build: backend` (Cmd+Shift+B), and each part alone.
+- **Run and Debug (F5):** `Debug: inference service + API` (starts the database first), each service alone, the
+  end-to-end check, or the current Python file.
+- **Testing panel:** all Python tests (pytest). The .NET tests appear once C# Dev Kit has loaded `backend/EchoWave.sln`.
+- **Problems panel:** Pylance uses the `[tool.pyright]` settings in `pyproject.toml`; `python -m pyright` gives the same
+  result on the command line (0 errors at present).
+
+Troubleshooting:
+- *"The .NET SDK cannot be located"* or `dotnet: command not found`: the SDK must be on the PATH of your login shell.
+  With an SDK in `~/.dotnet`, add `export PATH="$HOME/.dotnet:$PATH"` to `~/.zshrc`, then quit and reopen VS Code.
+- Database tests are skipped: PostgreSQL is not running (`Database: start`).
+- On a new, empty database the API logs one error about `__EFMigrationsHistory` while it creates the tables. That is
+  EF Core checking for the table before the first migration; nothing failed.
+
 ## CAMUS segmentation baseline (`src/ultrasound/`)
 A U-Net that segments the LV cavity, myocardium and left atrium in CAMUS echo frames,
 with post-processing, per-class Dice/IoU and Monte-Carlo-dropout uncertainty maps.
