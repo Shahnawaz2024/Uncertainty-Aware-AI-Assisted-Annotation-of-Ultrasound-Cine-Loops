@@ -26,3 +26,7 @@ obj/
 TestResults/
 .vs/
 *.user
+
+# Datasets and third-party reference code: downloaded by each person (see README), never committed
+data/
+third_party/

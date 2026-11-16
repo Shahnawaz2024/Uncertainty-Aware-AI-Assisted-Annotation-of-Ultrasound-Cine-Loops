@@ -29,6 +29,18 @@ pip install -e . -e services/inference
 python -m pytest
 ```
 
+## Getting the data
+Datasets are not in git: each person downloads them from their source and accepts its terms. Put them here:
+
+| Folder | Source | Used by |
+|---|---|---|
+| `data/camus/database_nifti/patient0001` … `patient0500` | CAMUS, Creatis / Université de Lyon: <https://www.creatis.insa-lyon.fr/Challenge/camus/> (NIfTI release) | training, evaluation, inference service, all CAMUS scripts and tests |
+| `data/pocus_covid19_ultrasound/` | POCUS dataset: <https://github.com/jannisborn/covid19_ultrasound> | not used yet |
+| `third_party/echonet-dynamic/` | EchoNet-Dynamic code: <https://github.com/echonet/dynamic> | reference only |
+
+The trained model `models/camus_unet.pt` is not in git either: train it with `python -m ultrasound.train --epochs 40`
+or copy it from a teammate. Tests that need the data or the model skip themselves when they are missing.
+
 ## Working in VS Code
 Open the repository folder and install the recommended extensions when VS Code offers them (Python, Pylance,
 C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
