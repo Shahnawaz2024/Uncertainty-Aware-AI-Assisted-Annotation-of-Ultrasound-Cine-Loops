@@ -53,10 +53,14 @@
         },
         {
             "label": "Check: CAMUS loop end to end",
-            "detail": "Upload, task, ED/ES anchors, propagation, then check every stored mask, U, R and flag (needs Start everything)",
+            "detail": "Upload, task, ED/ES anchors, propagation, checks, then a review report in outputs/review (needs Start everything)",
             "type": "shell",
             "command": "${command:python.interpreterPath}",
-            "args": ["backend/scripts/run_camus_loop.py", "--patient", "patient0451", "--view", "4CH", "--structure", "LVCavity"],
+            "args": [
+                "backend/scripts/run_camus_loop.py",
+                "--patient", "${input:patient}", "--view", "${input:view}", "--structure", "${input:structure}",
+                "--report", "outputs/review"
+            ],
             "problemMatcher": []
         },
         {
@@ -99,5 +103,10 @@
             "group": { "kind": "test", "isDefault": true },
             "problemMatcher": []
         }
+    ],
+    "inputs": [
+        { "id": "patient", "type": "promptString", "description": "CAMUS patient (test split: patient0451 to patient0500)", "default": "patient0451" },
+        { "id": "view", "type": "pickString", "description": "View", "options": ["4CH", "2CH"], "default": "4CH" },
+        { "id": "structure", "type": "pickString", "description": "Structure", "options": ["LVCavity", "Myocardium", "LeftAtrium"], "default": "LVCavity" }
     ]
 }

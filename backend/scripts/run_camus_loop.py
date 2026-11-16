@@ -7,6 +7,8 @@ Needs the inference service (python -m echowave_inference) and the API
 uploads the half-sequence NIfTI (decoded through /v1/decode) and creates a task. As the Annotator it opens the loop,
 makes ED and ES the anchors with their reference masks, starts propagation and waits for the job. Then it checks
 every frame's stored mask, U, R and flag, and prints each frame's Dice against the reference mask.
+With --report DIR it also writes a review report (outlines of every frame, a score chart and report.md) that
+VS Code opens as a preview.
 
 Passwords come from ECHOWAVE_MANAGER_PASSWORD and ECHOWAVE_ANNOTATOR_PASSWORD, or from the API's user secrets
 (Seed:Passwords:Manager and Seed:Passwords:Annotator). Exits with 1 if a check fails.
@@ -23,7 +25,11 @@ from typing import Any
 
 import cv2
 import httpx2
+import matplotlib
 import numpy as np
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first)
 
 from ultrasound import camus
 
@@ -80,6 +86,7 @@ def main() -> None:
     parser.add_argument("--structure", default="LVCavity", choices=list(LABELS))
     parser.add_argument("--url", default="http://localhost:5278", help="the API")
     parser.add_argument("--root", type=Path, default=REPO_ROOT / "data" / "camus" / "database_nifti")
+    parser.add_argument("--report", type=Path, help="write a review report (images, chart, report.md) under this folder")
     args = parser.parse_args()
 
     nifti = args.root / args.patient / f"{args.patient}_{args.view}_half_sequence.nii.gz"
@@ -114,11 +121,13 @@ def main() -> None:
     for frame in (ed, es):
         check(annotator.put(f"{loop_url}/frames/{frame}/mask", content=png(truth[frame]), headers={"Content-Type": "image/png"}), 200)
     started = time.perf_counter()
+    status = check(annotator.get("/api/propagation-service/status"), 200)
     job = check(annotator.post(f"{loop_url}/propagation-jobs"), 202)
     while job["status"] in ("Queued", "Running"):
         time.sleep(0.5)
         job = check(annotator.get(f"/api/propagation-jobs/{job['id']}"), 200)
-    print(f"job {job['status']}: {job['intervalsDone']} of {job['intervalsTotal']} interval(s) in {time.perf_counter() - started:.1f} s")
+    job_seconds = time.perf_counter() - started
+    print(f"job {job['status']}: {job['intervalsDone']} of {job['intervalsTotal']} interval(s) in {job_seconds:.1f} s")
 
     # Check every stored frame.
     failures = []
@@ -127,6 +136,7 @@ def main() -> None:
     frames = check(annotator.get(f"{loop_url}/frames"), 200)
     print(f"\n{'frame':>5}  {'kind':<6}  {'origin':<10}  {'Dice':>5}  {'U':>5}  {'R':>5}  {'flag':<4}  reason")
     scores = []
+    rows: list[dict[str, Any]] = []
     for frame in frames:
         index = frame["index"]
         response = annotator.get(f"{loop_url}/frames/{index}/mask")
@@ -136,14 +146,17 @@ def main() -> None:
             continue
         score = dice(mask, truth[index])
         origin = frame["mask"]["origin"]
-        result = frame["result"]
+        result = frame["result"] or {}
+        rows.append({"index": index, "anchor": frame["isAnchor"], "origin": origin, "dice": score, "mask": mask,
+                     "u": result.get("uncertainty"), "r": result.get("score"), "flagged": result.get("isFlagged"),
+                     "reason": result.get("flagReason")})
         if frame["isAnchor"]:
             if origin != "Manual" or score != 1.0:
                 failures.append(f"anchor {index} changed: {origin}, Dice {score:.3f}")
             print(f"{index:>5}  {'anchor':<6}  {origin:<10}  {score:5.3f}  {'-':>5}  {'-':>5}  {'-':<4}  -")
             continue
         scores.append(score)
-        if origin != "Propagated" or result is None:
+        if origin != "Propagated" or not result:
             failures.append(f"frame {index}: {origin} without a result")
             continue
         u, r = result["uncertainty"], result["score"]
@@ -157,10 +170,126 @@ def main() -> None:
         print(f"{index:>5}  {'prop':<6}  {origin:<10}  {score:5.3f}  {u_text:>5}  {r:5.3f}  {'yes' if result['isFlagged'] else 'no':<4}  {result['flagReason']}")
 
     print(f"\nmean Dice of the {len(scores)} propagated frames: {np.mean(scores):.3f}; threshold {threshold:.2f}")
+    if args.report:
+        context = {"args": args, "status": status, "job": job, "seconds": job_seconds, "threshold": threshold, "failures": failures}
+        report = write_report(args.report, context, rows, truth, annotator, loop_url)
+        print(f"review report: {report}")
     if failures:
         print("\nFAILED:\n  " + "\n  ".join(failures))
         sys.exit(1)
     print("all checks passed: anchors unchanged, every other frame has a propagated mask with U, R = 1 - U, flag and reason")
+
+
+STRUCTURE_NAMES = {"LVCavity": "LV cavity", "Myocardium": "myocardium", "LeftAtrium": "left atrium"}
+RED, GREEN, YELLOW = (40, 40, 230), (60, 200, 60), (0, 215, 255)  # BGR
+
+
+def outlined(image: np.ndarray, reference: np.ndarray, stored: np.ndarray) -> np.ndarray:
+    """The frame with the reference outline in red and the stored mask's outline in green."""
+    canvas = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    for mask, colour in ((reference, RED), (stored, GREEN)):
+        contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(canvas, contours, -1, colour, 2)
+    return canvas
+
+
+def tile(canvas: np.ndarray, label: str, anchor: bool, width: int = 300) -> np.ndarray:
+    height = round(canvas.shape[0] * width / canvas.shape[1])
+    small = cv2.resize(canvas, (width, height), interpolation=cv2.INTER_AREA)
+    band = np.zeros((26, width, 3), np.uint8)
+    cv2.putText(band, label, (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, YELLOW if anchor else (255, 255, 255), 1, cv2.LINE_AA)
+    framed = np.vstack([band, small])
+    if anchor:
+        cv2.rectangle(framed, (0, 0), (width - 1, framed.shape[0] - 1), YELLOW, 3)
+    return framed
+
+
+def write_report(root: Path, context: dict[str, Any], rows: list[dict[str, Any]], truth: np.ndarray,
+                 client: httpx2.Client, loop_url: str) -> Path:
+    """Images of every stored frame and mask, a score chart and report.md, for review in VS Code."""
+    args, status, job, threshold = context["args"], context["status"], context["job"], context["threshold"]
+    folder = root / f"{args.patient}_{args.view}_{args.structure}"
+    folder.mkdir(parents=True, exist_ok=True)
+    images = {}
+    for row in rows:
+        response = client.get(f"{loop_url}/frames/{row['index']}/image")
+        images[row["index"]] = cv2.imdecode(np.frombuffer(response.content, np.uint8), cv2.IMREAD_GRAYSCALE)
+
+    tiles = []
+    for row in rows:
+        label = f"frame {row['index']}  anchor" if row["anchor"] else (
+            f"frame {row['index']}  Dice {row['dice']:.3f}  U {row['u']:.3f}" + ("  flagged" if row["flagged"] else ""))
+        tiles.append(tile(outlined(images[row["index"]], truth[row["index"]], row["mask"]), label, row["anchor"]))
+    columns = 5
+    blank = np.zeros_like(tiles[0])
+    tiles += [blank] * (-len(tiles) % columns)
+    sheet = np.vstack([np.hstack(tiles[i:i + columns]) for i in range(0, len(tiles), columns)])
+    cv2.imwrite(str(folder / "frames.png"), sheet)
+
+    propagated = [row for row in rows if not row["anchor"]]
+    worst = min(propagated, key=lambda row: row["dice"])
+    cv2.imwrite(str(folder / "lowest_frame.png"), outlined(images[worst["index"]], truth[worst["index"]], worst["mask"]))
+
+    figure, axis = plt.subplots(figsize=(9, 3.6))
+    frames = [row["index"] for row in propagated]
+    axis.plot(frames, [row["dice"] for row in propagated], "o-", label="Dice against the reference")
+    axis.plot(frames, [row["r"] for row in propagated], "s-", label="Reliability R = 1 - U")
+    axis.axhline(threshold, color="grey", linestyle="--", label=f"threshold {threshold:.2f} (flag below)")
+    for row in rows:
+        if row["anchor"]:
+            axis.axvspan(row["index"] - 0.4, row["index"] + 0.4, color="goldenrod", alpha=0.35)
+    axis.set(xlabel="frame (anchors shaded)", ylabel="score", ylim=(0, 1.02), xlim=(-0.6, len(rows) - 0.4),
+             title=f"{args.patient} {args.view}, {STRUCTURE_NAMES[args.structure]}")
+    axis.set_xticks(range(0, len(rows), 2 if len(rows) > 15 else 1))
+    axis.legend(loc="lower left", fontsize=8)
+    axis.grid(alpha=0.3)
+    figure.tight_layout()
+    figure.savefig(folder / "scores.png", dpi=110)
+    plt.close(figure)
+
+    flagged = sum(1 for row in propagated if row["flagged"])
+    anchors = ", ".join(str(row["index"]) for row in rows if row["anchor"])
+    mean_dice = float(np.mean([row["dice"] for row in propagated]))
+    checks = "all passed" if not context["failures"] else "FAILED: " + "; ".join(context["failures"])
+    lines = [
+        f"# Review: {args.patient} {args.view}, {STRUCTURE_NAMES[args.structure]}",
+        "",
+        f"Run {time.strftime('%Y-%m-%d %H:%M')}. Model {status['modelId']} {status['modelVersion']} on {status['device']}. "
+        f"Job {job['status']} in {context['seconds']:.1f} s.",
+        "",
+        "| | |",
+        "|---|---|",
+        f"| Frames | {len(rows)}, anchors {anchors} (the CAMUS reference masks for ED and ES) |",
+        f"| Mean Dice of the {len(propagated)} propagated frames | {mean_dice:.3f} (lowest {worst['dice']:.3f}, frame {worst['index']}) |",
+        f"| Flagged for review (R < {threshold:.2f}) | {flagged} of {len(propagated)} |",
+        f"| Checks | {checks} |",
+        "",
+        "Red outline: the CAMUS reference mask. Green outline: the mask the platform stored. Anchors (yellow) were "
+        "drawn by hand, here from the reference, so the two outlines coincide.",
+        "",
+        "![Every frame](frames.png)",
+        "",
+        "## Scores per frame",
+        "",
+        "![Dice and reliability per frame](scores.png)",
+        "",
+        f"## Lowest Dice: frame {worst['index']} (Dice {worst['dice']:.3f}, U {worst['u']:.3f})",
+        "",
+        "![Lowest Dice frame](lowest_frame.png)",
+        "",
+        "## Table",
+        "",
+        "| Frame | Kind | Origin | Dice | U | R | Flagged | Reason |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        if row["anchor"]:
+            lines.append(f"| {row['index']} | anchor | {row['origin']} | {row['dice']:.3f} | - | - | - | - |")
+        else:
+            lines.append(f"| {row['index']} | propagated | {row['origin']} | {row['dice']:.3f} | {row['u']:.3f} | "
+                         f"{row['r']:.3f} | {'yes' if row['flagged'] else 'no'} | {row['reason']} |")
+    (folder / "report.md").write_text("\n".join(lines) + "\n")
+    return folder / "report.md"
 
 
 if __name__ == "__main__":
