@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace EchoWave.Application.Services;
 
 /// <summary>Datasets, cine-loop upload and tasks (modules M2 and M3 of LLD 5.2).</summary>
-public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImageCodec codec, INiftiDecoder nifti, TimeProvider clock)
+public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImageCodec codec, ILoopDecoder decoder, TimeProvider clock)
 {
     public async Task<DatasetView> CreateDatasetAsync(User actor, string name, string? description, CancellationToken ct)
     {
@@ -31,9 +31,10 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
     }
 
     /// <summary>
-    /// Stores one cine loop: a NIfTI file (decoded by the inference service) or the PNG/JPEG frames of one loop,
-    /// ordered by file name. Frames are kept as 8-bit grayscale PNG numbered from 0 (LLD 3.2); the original upload
-    /// goes to source/. E03 for a file that cannot be decoded or a loop with fewer than 2 frames.
+    /// Stores one cine loop: a NIfTI or video file (MP4, MPEG, AVI; decoded by the inference service, which also gives a
+    /// video's frame rate) or the PNG/JPEG frames of one loop, ordered by file name. Frames are kept as 8-bit grayscale
+    /// PNG numbered from 0 (LLD 3.2); the original upload goes to source/. E03 for a file that cannot be decoded or a
+    /// loop with fewer than 2 frames.
     /// </summary>
     public async Task<LoopView> UploadLoopAsync(User actor, Guid datasetId, string? name, IReadOnlyList<UploadedFile> files, CancellationToken ct)
     {
@@ -41,10 +42,10 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         var dataset = await db.Datasets.SingleOrDefaultAsync(d => d.Id == datasetId, ct) ?? throw DomainException.NotFound("The dataset");
         if (files.Count == 0)
         {
-            throw DomainException.Invalid("Upload one NIfTI file, or the PNG or JPEG frames of one cine loop.");
+            throw DomainException.Invalid("Upload one NIfTI or video file, or the PNG or JPEG frames of one cine loop.");
         }
 
-        var (frames, width, height, sourceHash) = await DecodeAsync(files, ct);
+        var (frames, width, height, sourceHash, frameRate) = await DecodeAsync(files, ct);
         if (await db.CineLoops.AnyAsync(l => l.DatasetId == dataset.Id && l.SourceSha256 == sourceHash, ct))
         {
             throw new DomainException(ErrorCode.Validation, ErrorKind.Conflict, "This cine loop is already in the dataset.");
@@ -53,7 +54,7 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         var loopId = Guid.CreateVersion7();
         var loopName = string.IsNullOrWhiteSpace(name) ? LoopName(files) : name;
         var sourcePath = files.Count == 1 ? ArtifactPaths.Source(loopId, files[0].FileName) : $"loops/{loopId}/source";
-        var loop = new CineLoop(dataset.Id, loopName, sourcePath, sourceHash, frames.Count, width, height, null, clock.GetUtcNow(), loopId);
+        var loop = new CineLoop(dataset.Id, loopName, sourcePath, sourceHash, frames.Count, width, height, frameRate, clock.GetUtcNow(), loopId);
 
         var written = new List<string>();
         try
@@ -147,20 +148,20 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         t.Id, t.DatasetId, t.Name, t.TargetStructure, t.AnnotationType, t.ThresholdOverride, t.EffectiveThreshold(dataset),
         t.AnnotatorId, t.ReviewerId, t.Status, t.DueDate, loopIds);
 
-    private async Task<(IReadOnlyList<byte[]> Frames, int Width, int Height, string SourceHash)> DecodeAsync(
+    private async Task<(IReadOnlyList<byte[]> Frames, int Width, int Height, string SourceHash, double? FrameRate)> DecodeAsync(
         IReadOnlyList<UploadedFile> files, CancellationToken ct)
     {
-        if (files.Count == 1 && IsNifti(files[0].FileName))
+        if (files.Count == 1 && IsDecodedByService(files[0].FileName))
         {
-            var decoded = await nifti.DecodeAsync(files[0].FileName, files[0].Content, ct);
-            return (decoded.FramePngs, decoded.Width, decoded.Height, Hashing.Sha256(files[0].Content));
+            var decoded = await decoder.DecodeAsync(files[0].FileName, files[0].Content, ct);
+            return (decoded.FramePngs, decoded.Width, decoded.Height, Hashing.Sha256(files[0].Content), decoded.FrameRate);
         }
 
         if (files.FirstOrDefault(file => !IsImage(file.FileName)) is { } unsupported)
         {
-            var reason = IsMpeg(unsupported.FileName)
-                ? $"{unsupported.FileName}: MPEG upload is not available yet; upload a NIfTI file or PNG/JPEG frames."
-                : $"{unsupported.FileName} is not a NIfTI file or a PNG/JPEG frame.";
+            var reason = IsDecodedByService(unsupported.FileName)
+                ? $"{unsupported.FileName} must be uploaded on its own: one NIfTI or video file per cine loop."
+                : $"{unsupported.FileName} is not a NIfTI file, a video (MP4, MPEG, AVI) or a PNG/JPEG frame.";
             throw new DomainException(ErrorCode.E03, ErrorKind.Invalid, reason);
         }
 
@@ -187,7 +188,7 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         }
 
         var sourceHash = Hashing.Sha256(Encoding.ASCII.GetBytes(string.Join("\n", ordered.Select(f => Hashing.Sha256(f.Content)))));
-        return (frames, width, height, sourceHash);
+        return (frames, width, height, sourceHash, null);
     }
 
     private static string LoopName(IReadOnlyList<UploadedFile> files)
@@ -195,7 +196,7 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         static string Stem(string fileName)
         {
             var name = Path.GetFileName(fileName);
-            foreach (var extension in new[] { ".nii.gz", ".nii", ".png", ".jpg", ".jpeg" })
+            foreach (var extension in new[] { ".nii.gz", ".nii", ".mp4", ".mpg", ".mpeg", ".avi", ".png", ".jpg", ".jpeg" })
             {
                 if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
                 {
@@ -218,6 +219,11 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         || name.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
         || name.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsMpeg(string name) =>
-        name.EndsWith(".mpg", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mpeg", StringComparison.OrdinalIgnoreCase);
+    private static bool IsVideo(string name) =>
+        VideoExtensions.Any(extension => name.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>NIfTI and video files go to the inference service's /v1/decode (DECISIONS.md, decision 13).</summary>
+    private static bool IsDecodedByService(string name) => IsNifti(name) || IsVideo(name);
+
+    private static readonly string[] VideoExtensions = [".mp4", ".mpg", ".mpeg", ".avi"];
 }

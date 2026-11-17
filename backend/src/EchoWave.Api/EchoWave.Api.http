@@ -46,6 +46,19 @@ Content-Type: application/gzip
 < ../../../data/camus/database_nifti/patient0451/patient0451_4CH_half_sequence.nii.gz
 --EchoWaveBoundary--
 
+### Or upload the same loop as a video (make_videos.py); the reply gives its frame rate, 55.4 (Manager)
+# @name videoLoop
+POST {{api}}/api/datasets/{{dataset.response.body.id}}/cine-loops
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: multipart/form-data; boundary=EchoWaveBoundary
+
+--EchoWaveBoundary
+Content-Disposition: form-data; name="files"; filename="patient0451_4CH.mp4"
+Content-Type: video/mp4
+
+< ../../../outputs/videos/patient0451_4CH.mp4
+--EchoWaveBoundary--
+
 ### Accounts, sorted by username: annotator, manager, reviewer (Manager)
 # @name users
 GET {{api}}/api/users

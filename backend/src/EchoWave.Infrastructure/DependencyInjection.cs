@@ -37,7 +37,7 @@ public static class DependencyInjection
         // The request timeout is applied per call, so the client's own limit stays out of the way.
         services.AddHttpClient<RemotePythonPropagationService>(client => client.Timeout = Timeout.InfiniteTimeSpan);
         services.AddTransient<IPropagationService>(provider => provider.GetRequiredService<RemotePythonPropagationService>());
-        services.AddTransient<INiftiDecoder>(provider => provider.GetRequiredService<RemotePythonPropagationService>());
+        services.AddTransient<ILoopDecoder>(provider => provider.GetRequiredService<RemotePythonPropagationService>());
 
         services.Configure<WorkerOptions>(configuration.GetSection("PropagationWorker"));
         services.AddSingleton<PropagationSignal>();

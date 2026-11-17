@@ -35,7 +35,7 @@ public sealed class RemotePythonPropagationService(
     HttpClient http,
     IArtifactStore store,
     IOptions<InferenceServiceOptions> options,
-    ILogger<RemotePythonPropagationService> logger) : IPropagationService, INiftiDecoder
+    ILogger<RemotePythonPropagationService> logger) : IPropagationService, ILoopDecoder
 {
     public const string KeyHeader = "X-Service-Key";
     public const string RequestIdHeader = "X-Request-Id";
@@ -111,7 +111,8 @@ public sealed class RemotePythonPropagationService(
         }
 
         var body = await ReadAsync<DecodeReply>(response, ct, "decode");
-        return new DecodedLoop(body.Width, body.Height, body.Frames.OrderBy(f => f.Index).Select(f => Convert.FromBase64String(f.Png)).ToList());
+        return new DecodedLoop(
+            body.Width, body.Height, body.Frames.OrderBy(f => f.Index).Select(f => Convert.FromBase64String(f.Png)).ToList(), body.FrameRate);
     }
 
     private static ByteArrayContent Png(byte[] data)
@@ -179,7 +180,7 @@ public sealed class RemotePythonPropagationService(
 
     private sealed record FrameReply(int Index, bool Trusted, string MaskPng, long Area, double? Uncertainty, double? Agreement);
 
-    private sealed record DecodeReply(int FrameCount, int Width, int Height, List<DecodedFrameReply> Frames);
+    private sealed record DecodeReply(int FrameCount, int Width, int Height, double? FrameRate, List<DecodedFrameReply> Frames);
 
     private sealed record DecodedFrameReply(int Index, string Png);
 

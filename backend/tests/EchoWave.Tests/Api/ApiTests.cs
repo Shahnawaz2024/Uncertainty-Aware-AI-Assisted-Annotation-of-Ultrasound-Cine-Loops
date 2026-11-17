@@ -23,7 +23,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public FakePropagationService Model { get; } = new(SeededLoop.Width, SeededLoop.Height);
 
-    public FakeNiftiDecoder Decoder { get; } = new();
+    public FakeLoopDecoder Decoder { get; } = new();
 
     public TempStore Temp { get; } = new();
 
@@ -40,8 +40,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IPropagationService>();
             services.AddSingleton<IPropagationService>(Model);
-            services.RemoveAll<INiftiDecoder>();
-            services.AddSingleton<INiftiDecoder>(Decoder);
+            services.RemoveAll<ILoopDecoder>();
+            services.AddSingleton<ILoopDecoder>(Decoder);
         });
     }
 
@@ -52,18 +52,24 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     }
 }
 
-/// <summary>Stands in for /v1/decode: a loop of 12 frames, or E03 for a file whose name contains "broken".</summary>
-public sealed class FakeNiftiDecoder : INiftiDecoder
+/// <summary>
+/// Stands in for /v1/decode: a loop of 12 frames (at 55.4 fps for a video, with no frame rate for NIfTI), or E03 for a
+/// file whose name contains "broken".
+/// </summary>
+public sealed class FakeLoopDecoder : ILoopDecoder
 {
+    public const double VideoFrameRate = 55.4;
+
     public Task<DecodedLoop> DecodeAsync(string fileName, byte[] content, CancellationToken ct)
     {
+        var isVideo = !fileName.Contains(".nii", StringComparison.OrdinalIgnoreCase);
         if (fileName.Contains("broken", StringComparison.Ordinal))
         {
-            throw new DomainException(ErrorCode.E03, ErrorKind.Invalid, $"{fileName} could not be decoded as NIfTI.");
+            throw new DomainException(ErrorCode.E03, ErrorKind.Invalid, $"{fileName} could not be decoded as {(isVideo ? "video" : "NIfTI")}.");
         }
 
         var frames = Enumerable.Range(0, 12).Select(i => Images.Frame(SeededLoop.Width, SeededLoop.Height, 100 + i)).ToList();
-        return Task.FromResult(new DecodedLoop(SeededLoop.Width, SeededLoop.Height, frames));
+        return Task.FromResult(new DecodedLoop(SeededLoop.Width, SeededLoop.Height, frames, isVideo ? VideoFrameRate : null));
     }
 }
 
@@ -238,9 +244,38 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
 
         var loop = await ReadAsync(await manager.PostAsync(url, Files(("patient0451_4CH_half_sequence.nii.gz", [1, 2, 3]))), HttpStatusCode.Created);
         Assert.Equal(("patient0451_4CH_half_sequence", 12), (loop.GetProperty("name").GetString(), loop.GetProperty("frameCount").GetInt32()));
+        Assert.Equal(JsonValueKind.Null, loop.GetProperty("frameRate").ValueKind);
 
         await AssertErrorAsync(await manager.PostAsync(url, Files(("broken.nii.gz", [4, 5]))), HttpStatusCode.BadRequest, "E03",
             "broken.nii.gz could not be decoded as NIfTI.");
+    }
+
+    [DbFact]
+    public async Task A_video_upload_is_decoded_by_the_inference_service_and_keeps_its_frame_rate()
+    {
+        var people = await PeopleAsync();
+        using var manager = await SignInAsync(people.Manager);
+        var dataset = await ReadAsync(await manager.PostAsJsonAsync("/api/datasets", new { name = $"Video {Guid.NewGuid():N}" }), HttpStatusCode.Created);
+        var url = $"/api/datasets/{dataset.GetProperty("id").GetGuid()}/cine-loops";
+
+        foreach (var (file, name) in new[] { ("patient0451_4CH.mp4", "patient0451_4CH"), ("loop_02.MPG", "loop_02"), ("loop_03.mpeg", "loop_03"), ("loop_04.avi", "loop_04") })
+        {
+            var loop = await ReadAsync(await manager.PostAsync(url, Files((file, Encoding.UTF8.GetBytes(file)))), HttpStatusCode.Created);
+            Assert.Equal((name, 12, FakeLoopDecoder.VideoFrameRate),
+                (loop.GetProperty("name").GetString(), loop.GetProperty("frameCount").GetInt32(), loop.GetProperty("frameRate").GetDouble()));
+
+            // The frame rate is stored on the cine loop, not only echoed.
+            await using var scope = factory.Services.CreateAsyncScope();
+            var stored = await scope.ServiceProvider.GetRequiredService<AppDbContext>().CineLoops.SingleAsync(l => l.Id == loop.GetProperty("id").GetGuid());
+            Assert.Equal(FakeLoopDecoder.VideoFrameRate, stored.FrameRate);
+        }
+
+        await AssertErrorAsync(await manager.PostAsync(url, Files(("broken.mp4", [4, 5]))), HttpStatusCode.BadRequest, "E03",
+            "broken.mp4 could not be decoded as video.");
+        await AssertErrorAsync(await manager.PostAsync(url, Files(("a.mp4", [1]), ("b.png", Images.Frame(32, 24, 1)))), HttpStatusCode.BadRequest, "E03",
+            "a.mp4 must be uploaded on its own: one NIfTI or video file per cine loop.");
+        await AssertErrorAsync(await manager.PostAsync(url, Files(("loop.mov", [1]))), HttpStatusCode.BadRequest, "E03",
+            "loop.mov is not a NIfTI file, a video (MP4, MPEG, AVI) or a PNG/JPEG frame.");
     }
 
     private async Task<(HttpClient Manager, HttpClient Annotator, Guid LoopId)> OpenedLoopWithAnchorMasksAsync()

@@ -177,6 +177,31 @@ public class RemotePythonPropagationServiceTests
         Assert.Equal((ErrorCode.E03, "loop_07.nii.gz could not be decoded as NIfTI."), (error.Code, error.Message));
     }
 
+    [Fact]
+    public async Task A_decoded_video_comes_back_in_frame_order_with_its_frame_rate()
+    {
+        using var temp = new TempStore();
+        var first = Images.Frame(4, 2, 1);
+        var second = Images.Frame(4, 2, 2);
+        var handler = new StubHandler(_ => Json(HttpStatusCode.OK, new
+        {
+            request_id = "r1",
+            frame_count = 2,
+            width = 4,
+            height = 2,
+            frame_rate = 55.4,
+            frames = new[] { new { index = 1, png = Convert.ToBase64String(second) }, new { index = 0, png = Convert.ToBase64String(first) } },
+        }));
+
+        var loop = await Client(handler, temp).DecodeAsync("patient0451_4CH.mp4", [1, 2, 3], CancellationToken.None);
+
+        Assert.Equal((4, 2, 55.4), (loop.Width, loop.Height, loop.FrameRate));
+        Assert.Equal([first, second], loop.FramePngs);
+        var sent = Assert.Single(handler.Requests);
+        Assert.EndsWith("/v1/decode", sent.Uri);
+        Assert.Equal("patient0451_4CH.mp4", Assert.Single(sent.Parts).FileName);
+    }
+
     private static RemotePythonPropagationService Client(StubHandler handler, TempStore temp) =>
         new(
             new HttpClient(handler),

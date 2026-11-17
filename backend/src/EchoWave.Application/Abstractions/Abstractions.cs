@@ -77,11 +77,11 @@ public interface IImageCodec
     byte[] EncodePng(GrayImage image);
 }
 
-/// <summary>A decoded cine loop: its frames as 8-bit grayscale PNG files, in order.</summary>
-public sealed record DecodedLoop(int Width, int Height, IReadOnlyList<byte[]> FramePngs);
+/// <summary>A decoded cine loop: its frames as 8-bit grayscale PNG files, in order, and the frame rate a video states.</summary>
+public sealed record DecodedLoop(int Width, int Height, IReadOnlyList<byte[]> FramePngs, double? FrameRate = null);
 
-/// <summary>NIfTI decoding, done by the inference service (POST /v1/decode).</summary>
-public interface INiftiDecoder
+/// <summary>NIfTI and video (MP4, MPEG, AVI) decoding, done by the inference service (POST /v1/decode).</summary>
+public interface ILoopDecoder
 {
     Task<DecodedLoop> DecodeAsync(string fileName, byte[] content, CancellationToken ct);
 }

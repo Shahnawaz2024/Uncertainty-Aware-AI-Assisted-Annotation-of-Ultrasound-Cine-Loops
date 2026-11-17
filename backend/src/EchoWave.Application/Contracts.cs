@@ -44,6 +44,7 @@ public sealed record LoopView(
     int FrameCount,
     int Width,
     int Height,
+    double? FrameRate,
     LoopStatus Status,
     int LatestVersion,
     IReadOnlyList<int> Anchors);

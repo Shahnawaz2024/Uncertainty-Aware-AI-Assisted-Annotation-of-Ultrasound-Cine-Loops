@@ -68,7 +68,7 @@ internal static class Loops
     public static async Task<LoopView> ViewAsync(IAppDbContext db, CineLoop loop, CancellationToken ct)
     {
         var anchors = await db.AnchorFrames.Where(a => a.LoopId == loop.Id).Select(a => a.FrameIndex).OrderBy(i => i).ToListAsync(ct);
-        return new LoopView(loop.Id, loop.DatasetId, loop.TaskId, loop.Name, loop.FrameCount, loop.Width, loop.Height, loop.Status, loop.LatestVersion, anchors);
+        return new LoopView(loop.Id, loop.DatasetId, loop.TaskId, loop.Name, loop.FrameCount, loop.Width, loop.Height, loop.FrameRate, loop.Status, loop.LatestVersion, anchors);
     }
 
     /// <summary>
