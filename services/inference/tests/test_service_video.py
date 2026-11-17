@@ -107,6 +107,14 @@ def test_decode_rejects_videos_it_cannot_use(client: TestClient, tmp_path: Path,
     assert body["code"] == "invalid_request" and expected in body["message"] and "loop_07.mp4" in body["message"]
 
 
+@pytest.mark.parametrize("name", ["notes.mpg", "notes.mpeg", "notes.avi"])
+def test_decode_rejects_a_text_file_renamed_to_a_video_extension(client: TestClient, name: str) -> None:
+    """TC-EW-IP02 step 3."""
+    response = client.post("/v1/decode", files={"file": (name, b"meeting notes, not a video\n" * 20, "video/mpeg")})
+    assert response.status_code == 422
+    assert response.json()["message"] == f"{name} could not be decoded as video."
+
+
 def test_decode_video_names_the_upload_not_a_temporary_file() -> None:
     with pytest.raises(ServiceError) as raised:
         decode_video(b"\x00" * 64, "echo.avi")
