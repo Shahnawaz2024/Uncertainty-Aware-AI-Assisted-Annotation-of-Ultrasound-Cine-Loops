@@ -2,7 +2,7 @@
 
 GET /v1/health      model, version, device, ready
 POST /v1/propagate  an interval's frames and trusted masks in; a mask, U and A per frame out
-POST /v1/decode     a NIfTI cine loop in; its frames as PNG out
+POST /v1/decode     a NIfTI or video (MP4, MPEG, AVI) cine loop in; its frames as PNG and its frame rate out
 
 Every request needs the X-Service-Key header. X-Request-Id is logged and echoed back. Propagate and
 decode run one at a time; requests that arrive meanwhile wait their turn.
@@ -31,6 +31,7 @@ from echowave_inference.config import Settings
 from echowave_inference.engine import STRUCTURE_LABELS, Engine, UNetEngine
 from echowave_inference.errors import ServiceError, invalid
 from echowave_inference.images import check_mask, decode_nifti, decode_png, encode_frames, mask_png, size
+from echowave_inference.video import decode_video, is_video
 
 log = logging.getLogger("echowave_inference")
 
@@ -96,6 +97,7 @@ class DecodeResponse(BaseModel):
     frame_count: int
     width: int
     height: int
+    frame_rate: float | None  # frames per second stated by a video; None for NIfTI, which has none
     frames: list[DecodedFrame]
 
 
@@ -274,20 +276,23 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
     @app.post("/v1/decode")
     async def decode(
         request: Request,
-        file: Annotated[UploadFile, File(description="A NIfTI cine loop (.nii or .nii.gz)")],
+        file: Annotated[UploadFile, File(description="A cine loop: NIfTI (.nii, .nii.gz) or video (.mp4, .mpg, .mpeg, .avi)")],
     ) -> DecodeResponse:
         data = await file.read()
         name = file.filename or "The upload"
         async with request.app.state.lock:
             started = time.perf_counter()
-            frames = await run_in_threadpool(decode_nifti, data, name)
+            if is_video(name):
+                frames, frame_rate = await run_in_threadpool(decode_video, data, name)
+            else:
+                frames, frame_rate = await run_in_threadpool(decode_nifti, data, name), None
             pngs = await run_in_threadpool(encode_frames, frames)
             seconds = time.perf_counter() - started
         count, height, width = frames.shape
-        log.info("decode request_id=%s file=%r frames=%d size=%dx%d seconds=%.3f",
-                 request.state.request_id, name, count, width, height, seconds)
+        log.info("decode request_id=%s file=%r frames=%d size=%dx%d fps=%s seconds=%.3f",
+                 request.state.request_id, name, count, width, height, frame_rate, seconds)
         return DecodeResponse(
-            request_id=request.state.request_id, frame_count=count, width=width, height=height,
+            request_id=request.state.request_id, frame_count=count, width=width, height=height, frame_rate=frame_rate,
             frames=[DecodedFrame(index=index, png=b64(png)) for index, png in enumerate(pngs)],
         )
 
