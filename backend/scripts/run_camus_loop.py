@@ -1,10 +1,12 @@
 """Run the first API slice end to end on one CAMUS loop and check what it stored.
 
     python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity
+    python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video   # the MP4 from make_videos.py
 
 Needs the inference service (python -m echowave_inference) and the API
 (dotnet run --project backend/src/EchoWave.Api --launch-profile http) running. As the Manager it creates a dataset,
-uploads the half-sequence NIfTI (decoded through /v1/decode) and creates a task. As the Annotator it opens the loop,
+uploads the half-sequence NIfTI, or with --video the loop's MP4 (both decoded through /v1/decode; a video's frame rate
+is checked against Info_<view>.cfg), and creates a task. As the Annotator it opens the loop,
 makes ED and ES the anchors with their reference masks, starts propagation and waits for the job. Then it checks
 every frame's stored mask, U, R and flag, and prints each frame's Dice against the reference mask.
 With --report DIR it also writes a review report (outlines of every frame, a score chart and report.md) that
@@ -87,9 +89,17 @@ def main() -> None:
     parser.add_argument("--url", default="http://localhost:5278", help="the API")
     parser.add_argument("--root", type=Path, default=REPO_ROOT / "data" / "camus" / "database_nifti")
     parser.add_argument("--report", type=Path, help="write a review report (images, chart, report.md) under this folder")
+    parser.add_argument("--video", nargs="?", const="", metavar="FILE",
+                        help="upload a video instead of the NIfTI: outputs/videos/<patient>_<view>.mp4 (make_videos.py) or FILE")
     args = parser.parse_args()
 
-    nifti = args.root / args.patient / f"{args.patient}_{args.view}_half_sequence.nii.gz"
+    if args.video is None:
+        upload, content_type = args.root / args.patient / f"{args.patient}_{args.view}_half_sequence.nii.gz", "application/gzip"
+    else:
+        upload = Path(args.video) if args.video else REPO_ROOT / "outputs" / "videos" / f"{args.patient}_{args.view}.mp4"
+        content_type = "video/mp4"
+    if not upload.is_file():
+        sys.exit(f"{upload} not found" + ("; run services/inference/scripts/make_videos.py first." if args.video is not None else "."))
     _, reference = camus.load_sequence(args.patient, args.view, args.root)
     if reference is None:
         sys.exit(f"{args.patient} {args.view} has no reference masks.")
@@ -102,11 +112,22 @@ def main() -> None:
     status = check(annotator.get("/api/propagation-service/status"), 200)
     print(f"model service: {status['modelId']} {status['modelVersion']} on {status['device']}, ready={status['ready']}")
 
-    # Manager: dataset, upload (NIfTI decoded by the inference service), task.
+    # Manager: dataset, upload (NIfTI or video, decoded by the inference service), task.
     dataset = check(manager.post("/api/datasets", json={"name": f"CAMUS check {time.strftime('%Y-%m-%d %H:%M:%S')}"}), 201)
     started = time.perf_counter()
-    loop = check(manager.post(f"/api/datasets/{dataset['id']}/cine-loops", files=[("files", (nifti.name, nifti.read_bytes(), "application/gzip"))]), 201)
-    print(f"uploaded {loop['name']}: {loop['frameCount']} frames of {loop['width']}x{loop['height']} in {time.perf_counter() - started:.1f} s")
+    loop = check(manager.post(f"/api/datasets/{dataset['id']}/cine-loops", files=[("files", (upload.name, upload.read_bytes(), content_type))]), 201)
+    rate = "" if loop["frameRate"] is None else f" at {loop['frameRate']} fps"
+    print(f"uploaded {loop['name']}: {loop['frameCount']} frames of {loop['width']}x{loop['height']}{rate} in {time.perf_counter() - started:.1f} s")
+    failures = []
+    if args.video is not None:
+        # make_videos.py pads an odd size with one black row or column; pad the reference the same way.
+        extra_rows, extra_columns = loop["height"] - truth.shape[1], loop["width"] - truth.shape[2]
+        if extra_rows not in (0, 1) or extra_columns not in (0, 1):
+            sys.exit(f"the video is {loop['width']}x{loop['height']}, the reference {truth.shape[2]}x{truth.shape[1]}")
+        truth = np.pad(truth, [(0, 0), (0, extra_rows), (0, extra_columns)])
+        stated = float(info.get("FrameRate", "nan"))
+        if loop["frameRate"] is None or abs(loop["frameRate"] - stated) > 0.01:
+            failures.append(f"frame rate {loop['frameRate']} stored, {stated} in Info_{args.view}.cfg")
     users = {u["username"]: u["id"] for u in check(manager.get("/api/users"), 200)}
     task = check(manager.post("/api/tasks", json={
         "datasetId": dataset["id"], "name": f"{args.structure} {args.patient} {args.view}", "targetStructure": args.structure,
@@ -130,7 +151,6 @@ def main() -> None:
     print(f"job {job['status']}: {job['intervalsDone']} of {job['intervalsTotal']} interval(s) in {job_seconds:.1f} s")
 
     # Check every stored frame.
-    failures = []
     if job["status"] != "Succeeded":
         failures.append(f"the job ended {job['status']}: {job['intervals']}")
     frames = check(annotator.get(f"{loop_url}/frames"), 200)
@@ -171,7 +191,9 @@ def main() -> None:
 
     print(f"\nmean Dice of the {len(scores)} propagated frames: {np.mean(scores):.3f}; threshold {threshold:.2f}")
     if args.report:
-        context = {"args": args, "status": status, "job": job, "seconds": job_seconds, "threshold": threshold, "failures": failures}
+        uploaded = upload.name + ("" if loop["frameRate"] is None else f", {loop['frameRate']} fps")
+        context = {"args": args, "status": status, "job": job, "seconds": job_seconds, "threshold": threshold, "failures": failures,
+                   "upload": uploaded}
         report = write_report(args.report, context, rows, truth, annotator, loop_url)
         print(f"review report: {report}")
     if failures:
@@ -208,7 +230,7 @@ def write_report(root: Path, context: dict[str, Any], rows: list[dict[str, Any]]
                  client: httpx2.Client, loop_url: str) -> Path:
     """Images of every stored frame and mask, a score chart and report.md, for review in VS Code."""
     args, status, job, threshold = context["args"], context["status"], context["job"], context["threshold"]
-    folder = root / f"{args.patient}_{args.view}_{args.structure}"
+    folder = root / (f"{args.patient}_{args.view}_{args.structure}" + ("_video" if args.video is not None else ""))
     folder.mkdir(parents=True, exist_ok=True)
     images = {}
     for row in rows:
@@ -259,6 +281,7 @@ def write_report(root: Path, context: dict[str, Any], rows: list[dict[str, Any]]
         "",
         "| | |",
         "|---|---|",
+        f"| Uploaded | {context['upload']} |",
         f"| Frames | {len(rows)}, anchors {anchors} (the CAMUS reference masks for ED and ES) |",
         f"| Mean Dice of the {len(propagated)} propagated frames | {mean_dice:.3f} (lowest {worst['dice']:.3f}, frame {worst['index']}) |",
         f"| Flagged for review (R < {threshold:.2f}) | {flagged} of {len(propagated)} |",
