@@ -172,6 +172,12 @@ def mean_sd(values: list[float]) -> str:
     return f"{statistics.fmean(values):.3f} ± {sd:.3f}"
 
 
+def signed(value: float, digits: int) -> str:
+    """+0.0002 or -0.0090, and 0.0000 rather than -0.0000."""
+    text = f"{value:+.{digits}f}"
+    return text[1:] if float(text) == 0 else text
+
+
 def propagated(rows: list[dict[str, Any]], source: str, structure: str | None = None) -> list[dict[str, Any]]:
     return [r for r in rows if r["source"] == source and not r["anchor"] and (structure is None or r["structure"] == structure)]
 
@@ -287,7 +293,7 @@ def write_summary(out: Path, loops: list[dict[str, Any]], overlays: list[tuple[s
         flagged = [sum((r["score"] or 0) < THRESHOLD for r in group) for group in (video, nifti)]
         lines.append(
             f"| {structure} | {len(video)} | {mean_sd([r['dice'] for r in video])} | {mean_sd([r['dice'] for r in nifti])} "
-            f"| {statistics.fmean(paired):+.4f}, {largest:+.3f} | {low[0]} / {low[1]} | {flagged[0]} / {flagged[1]} |")
+            f"| {signed(statistics.fmean(paired), 4)}, {signed(largest, 3)} | {low[0]} / {low[1]} | {flagged[0]} / {flagged[1]} |")
     all_video = propagated(rows, "video")
     lines += [
         "",

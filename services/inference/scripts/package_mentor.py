@@ -93,7 +93,7 @@ def readme(manifest: list[dict[str, str]], loops: list[dict[str, str]], frames: 
         "",
         "## How the videos were made",
         "",
-        "1. **Frame order.** Each CAMUS loop file holds half a heartbeat, from end-diastole (ED) to end-systole (ES), "
+        "1. **Frame order.** Each CAMUS loop file holds one contraction of the heart, from end-diastole (ED) to end-systole (ES), "
         "in the order the frames were recorded. We checked this against the ED and ES frame numbers in each patient's "
         f"`Info_2CH.cfg` / `Info_4CH.cfg`: all {len(manifest)} loops start at ED and end at ES, so the frames are used "
         "in their stored order.",
