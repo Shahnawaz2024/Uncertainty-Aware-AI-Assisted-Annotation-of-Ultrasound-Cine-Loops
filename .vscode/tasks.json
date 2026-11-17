@@ -64,6 +64,30 @@
             "problemMatcher": []
         },
         {
+            "label": "Video: make CAMUS videos",
+            "detail": "MP4 (mp4v and H.264) of the 50 test patients, both views, at their original frame rate; outputs/videos",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/make_videos.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Video: evaluate against NIfTI",
+            "detail": "Decode and propagate every video and NIfTI loop through the inference service; outputs/video_eval (needs the inference service, ~25 min, resumes)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/evaluate_videos.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Video: package for the mentor",
+            "detail": "outputs/mentor_package and outputs/EchoWave_CAMUS_video_results.zip (private: CAMUS data)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/package_mentor.py"],
+            "problemMatcher": []
+        },
+        {
             "label": "Build: backend",
             "type": "shell",
             "command": "dotnet",

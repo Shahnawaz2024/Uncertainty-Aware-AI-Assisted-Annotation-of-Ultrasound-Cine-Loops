@@ -10,7 +10,9 @@
     },
     "dotnet.defaultSolution": "backend/EchoWave.sln",
     "workbench.editorAssociations": {
-        "**/outputs/review/**/*.md": "vscode.markdown.preview.editor"
+        "**/outputs/review/**/*.md": "vscode.markdown.preview.editor",
+        "**/outputs/video_eval/*.md": "vscode.markdown.preview.editor",
+        "**/outputs/mentor_package/**/*.md": "vscode.markdown.preview.editor"
     },
     "files.exclude": {
         "**/bin": true,

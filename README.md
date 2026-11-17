@@ -109,7 +109,7 @@ python -m pytest                                                # all tests; CAM
 |---|---|---|
 | `GET /v1/health` | | `model_id`, `model_version` (SHA-256 prefix of the model file), `device`, `ready`, `busy` |
 | `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A, null for the U-Net) |
-| `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, 2 to 300 frames) | `frame_count`, `width`, `height`, `frames[]` (base64 8-bit PNG) |
+| `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, or a video `.mp4` / `.mpg` / `.mpeg` / `.avi`; 2 to 300 frames) | `frame_count`, `width`, `height`, `frame_rate` (fps a video states; null for NIfTI), `frames[]` (base64 8-bit PNG) |
 
 - Every request needs the `X-Service-Key` header. `X-Request-Id` is logged with model, device and time, and echoed back.
 - Errors are `{code, message, details}`: 401 `unauthorized`, 409 `model_mismatch`, 422 `invalid_request`, 500 `internal_error`.
@@ -135,6 +135,34 @@ but U ranks good and bad frames only weakly: catching 90% of the bad frames woul
 (myocardium) of all frames to review. The table and the open choices are in
 [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
 
+### CAMUS as video (Milestone V)
+The mentor asked for the CAMUS loops as videos at their original frame rate, run through the pipeline and scored
+against the reference masks. Everything these scripts write stays in `outputs/` (git-ignored): it is CAMUS data, for
+the mentor only, and must not go anywhere public. The same steps are VS Code tasks (`Video: ...`).
+
+```bash
+python services/inference/scripts/make_videos.py      # outputs/videos: 100 test loops as mp4v and H.264, manifest.csv
+python services/inference/scripts/evaluate_videos.py  # needs the service; outputs/video_eval (about 30 min, resumes)
+python services/inference/scripts/package_mentor.py   # outputs/mentor_package and EchoWave_CAMUS_video_results.zip
+```
+
+Each loop is written in its stored order (ED first, ES last, checked against `Info_<view>.cfg`) at the `FrameRate`
+of that file (43.8–56.6 fps). MP4 needs even sizes, so 72 loops get one black row or column (DECISIONS.md, 17).
+`evaluate_videos.py` decodes every video and its NIfTI file through `/v1/decode` and propagates ED to ES with the
+reference ED and ES masks as anchors, for each structure. Results of 2026-11-17 (100 loops, 1593 propagated frames
+per structure, anchors not counted):
+
+| Structure | Dice from MP4 | Dice from NIfTI | Frames with Dice < 0.80 (MP4 / NIfTI) |
+|---|---|---|---|
+| LV cavity | 0.934 ± 0.029 | 0.934 ± 0.029 | 3 / 3 |
+| Myocardium | 0.878 ± 0.040 | 0.878 ± 0.040 | 86 / 89 |
+| Left atrium | 0.891 ± 0.059 | 0.891 ± 0.058 | 87 / 89 |
+
+The MP4 compression changes the pixels by 1.4 grey levels on average and the mean Dice by at most 0.0002 per
+structure (0.062 on the single most affected frame). The weakest loop, patient0463 2CH, is a left-atrium mask that
+spills below the atrium (Dice down to 0.39), the same from NIfTI: a U-Net error, not a video one. Through the whole
+API (`run_camus_loop.py --video`), patient0451 4CH LV cavity gives 0.934, against 0.935 from NIfTI.
+
 ## Backend (`backend/`)
 ASP.NET Core Web API on .NET 10 in the four projects of LLD 5.1, with EF Core 10 on PostgreSQL 16. (The LLD says
 .NET 8, which went out of support on 10 November 2026.)
@@ -158,7 +186,8 @@ backend/scripts/dev-db.sh start                                       # PostgreS
 python -m echowave_inference                                          # inference service, 127.0.0.1:8000
 dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, http://localhost:5278
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
-dotnet test backend/EchoWave.sln                                      # 125 tests; database tests skip without PostgreSQL
+python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
+dotnet test backend/EchoWave.sln                                      # 127 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
@@ -169,9 +198,9 @@ In Development the API applies the migrations and creates the accounts `manager`
 | `POST /auth/login` | anyone | Sign in; returns the token |
 | `GET /users` | Manager | Accounts, to choose a task's people |
 | `POST /datasets`, `GET /datasets` | Manager | Create and list datasets |
-| `POST /datasets/{id}/cine-loops` | Manager | Upload one loop: a NIfTI file (decoded by the inference service) or PNG/JPEG frames |
+| `POST /datasets/{id}/cine-loops` | Manager | Upload one loop: a NIfTI or video file (`.mp4`, `.mpg`, `.mpeg`, `.avi`; decoded by the inference service, which also gives a video's frame rate) or PNG/JPEG frames |
 | `POST /tasks`, `GET /tasks` | Manager; everyone | Create a task with its loops; list my tasks |
-| `GET /cine-loops/{id}` | assigned | The loop and its anchors |
+| `GET /cine-loops/{id}` | assigned | The loop (size, frame count, frame rate) and its anchors |
 | `POST /cine-loops/{id}/open` | Annotator | Not started → In progress |
 | `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set (the first and last frames always) |
 | `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator | Save a mask (PNG body) as a new revision |
