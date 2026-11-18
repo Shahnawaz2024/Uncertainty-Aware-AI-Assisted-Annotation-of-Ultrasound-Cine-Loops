@@ -16,11 +16,14 @@ namespace EchoWave.Tests.Infrastructure;
 
 /// <summary>
 /// The PostgreSQL test database: ECHOWAVE_TEST_DB, or ConnectionStrings:EchoWaveTests in the API's user secrets.
-/// Database tests are skipped when neither is set or the server is not running.
+/// Database tests are skipped when neither is set or the server is not running, unless ECHOWAVE_REQUIRE_TEST_DB=1
+/// (set in CI): then they run and fail, so a run cannot pass by skipping them.
 /// </summary>
 internal static class TestDatabase
 {
     public const string UserSecretsId = "4b8c7d43-ba1d-4070-8d54-91d9d3d42323";
+
+    public static readonly bool Required = Environment.GetEnvironmentVariable("ECHOWAVE_REQUIRE_TEST_DB") == "1";
 
     public static readonly string? ConnectionString =
         Environment.GetEnvironmentVariable("ECHOWAVE_TEST_DB")
@@ -58,7 +61,7 @@ public sealed class DbFactAttribute : FactAttribute
 {
     public DbFactAttribute()
     {
-        if (TestDatabase.SkipReason is { } reason)
+        if (TestDatabase.SkipReason is { } reason && !TestDatabase.Required)
         {
             Skip = reason;
         }
@@ -70,8 +73,13 @@ public sealed class DatabaseFixture : IAsyncLifetime
 {
     public async Task InitializeAsync()
     {
-        if (TestDatabase.SkipReason is not null)
+        if (TestDatabase.SkipReason is { } reason)
         {
+            if (TestDatabase.Required)
+            {
+                throw new InvalidOperationException($"ECHOWAVE_REQUIRE_TEST_DB=1, but the test database is not usable: {reason}");
+            }
+
             return;
         }
 
