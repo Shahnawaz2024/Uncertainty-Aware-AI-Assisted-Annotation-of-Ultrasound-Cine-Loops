@@ -16,6 +16,7 @@ public static class ApplicationServices
         .AddScoped<AccountService>()
         .AddScoped<CatalogService>()
         .AddScoped<AnnotationService>()
+        .AddScoped<AnchorSelectionService>()
         .AddScoped<PropagationJobService>()
         .AddScoped<LoopQueryService>()
         .AddScoped<SubmissionService>()

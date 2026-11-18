@@ -51,3 +51,17 @@ public sealed record PropagationProgress(int FramesDone, int FramesTotal);
 
 /// <summary>GET /v1/health: model, version, device, ready, and whether a request is running.</summary>
 public sealed record PropagationServiceStatus(string ModelId, string ModelVersion, string Device, bool Ready, bool Busy);
+
+/// <summary>
+/// Change scores of a loop's frames for the anchor proposal (brief M7, FR-KF-01, FR-KF-03): POST /v1/change-scores.
+/// Each score is the frame's share of the loop's change (motion and appearance, equal weight); they add up to 1.
+/// </summary>
+public interface IChangeScoreService
+{
+    Task<ChangeScoreResult> ScoreAsync(Guid loopId, IReadOnlyList<FrameFile> frames, CancellationToken ct);
+}
+
+/// <summary>Frame i against frame i − 1: mean optical-flow length (px at the service's size), 1 − SSIM, and the score.</summary>
+public sealed record FrameChange(int FrameIndex, double Motion, double Appearance, double Score);
+
+public sealed record ChangeScoreResult(IReadOnlyList<FrameChange> Frames, double MotionWeight, double AppearanceWeight, int Size, TimeSpan Duration);

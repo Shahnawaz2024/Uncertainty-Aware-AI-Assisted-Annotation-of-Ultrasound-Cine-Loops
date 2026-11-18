@@ -161,7 +161,8 @@ public sealed class CineLoopsController(
     AnnotationService annotations,
     PropagationJobService jobs,
     LoopQueryService queries,
-    ReviewService review) : ApiController(accounts)
+    ReviewService review,
+    AnchorSelectionService anchorSelection) : ApiController(accounts)
 {
     [HttpGet("{id:guid}")]
     public async Task<LoopView> Get(Guid id, CancellationToken ct) => await queries.GetAsync(await ActorAsync(ct), id, ct);
@@ -170,6 +171,14 @@ public sealed class CineLoopsController(
     [HttpPost("{id:guid}/open")]
     [Authorize(Roles = "Annotator")]
     public async Task<LoopView> Open(Guid id, CancellationToken ct) => await annotations.OpenAsync(await ActorAsync(ct), id, ct);
+
+    /// <summary>
+    /// Proposed anchors from each frame's change score (UC-13): the first and last frames, plus extra ones in stretches
+    /// holding more than 25% of the change, within 20% of the frames. Saves nothing. 503 (E07) without the inference service.
+    /// </summary>
+    [HttpGet("{id:guid}/anchor-proposal")]
+    public async Task<AnchorProposalView> AnchorProposal(Guid id, CancellationToken ct) =>
+        await anchorSelection.ProposeAsync(await ActorAsync(ct), id, ct);
 
     /// <summary>Save the anchor set (Annotator); the first and last frames are always included.</summary>
     [HttpPut("{id:guid}/anchors")]

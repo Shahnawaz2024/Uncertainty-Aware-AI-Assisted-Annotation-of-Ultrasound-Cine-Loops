@@ -35,7 +35,7 @@ public sealed class RemotePythonPropagationService(
     HttpClient http,
     IArtifactStore store,
     IOptions<InferenceServiceOptions> options,
-    ILogger<RemotePythonPropagationService> logger) : IPropagationService, ILoopDecoder
+    ILogger<RemotePythonPropagationService> logger) : IPropagationService, ILoopDecoder, IChangeScoreService
 {
     public const string KeyHeader = "X-Service-Key";
     public const string RequestIdHeader = "X-Request-Id";
@@ -115,6 +115,29 @@ public sealed class RemotePythonPropagationService(
             body.Width, body.Height, body.Frames.OrderBy(f => f.Index).Select(f => Convert.FromBase64String(f.Png)).ToList(), body.FrameRate);
     }
 
+    public async Task<ChangeScoreResult> ScoreAsync(Guid loopId, IReadOnlyList<FrameFile> frames, CancellationToken ct)
+    {
+        using var content = new MultipartFormDataContent();
+        foreach (var frame in frames.OrderBy(frame => frame.FrameIndex))
+        {
+            content.Add(Png(await store.ReadAsync(frame.Path, ct)), "frames", $"{frame.FrameIndex:D6}.png");
+        }
+
+        var requestId = Guid.NewGuid().ToString("N");
+        var watch = Stopwatch.StartNew();
+        using var message = Request(HttpMethod.Post, "v1/change-scores", requestId, content);
+        using var response = await SendAsync(message, timeout: null, ct);
+        var body = await ReadAsync<ChangeScoresReply>(response, ct, "change-scores");
+        logger.LogInformation("Change scores of loop {LoopId}: {Frames} frames in {Seconds:F2} s (request {RequestId})",
+            loopId, body.FrameCount, watch.Elapsed.TotalSeconds, requestId);
+        return new ChangeScoreResult(
+            body.Frames.OrderBy(f => f.Index).Select(f => new FrameChange(f.Index, f.Motion, f.Appearance, f.Score)).ToList(),
+            body.Weights.GetValueOrDefault("motion"),
+            body.Weights.GetValueOrDefault("appearance"),
+            body.Size,
+            watch.Elapsed);
+    }
+
     private static ByteArrayContent Png(byte[] data)
     {
         var part = new ByteArrayContent(data);
@@ -183,6 +206,10 @@ public sealed class RemotePythonPropagationService(
     private sealed record DecodeReply(int FrameCount, int Width, int Height, double? FrameRate, List<DecodedFrameReply> Frames);
 
     private sealed record DecodedFrameReply(int Index, string Png);
+
+    private sealed record ChangeScoresReply(int FrameCount, int Size, Dictionary<string, double> Weights, List<FrameChangeReply> Frames);
+
+    private sealed record FrameChangeReply(int Index, double Motion, double Appearance, double Score);
 
     private sealed record ErrorReply(string Code, string Message);
 }

@@ -40,6 +40,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IPropagationService>();
             services.AddSingleton<IPropagationService>(Model);
+            services.RemoveAll<IChangeScoreService>();
+            services.AddSingleton<IChangeScoreService>(Model);
             services.RemoveAll<ILoopDecoder>();
             services.AddSingleton<ILoopDecoder>(Decoder);
         });

@@ -194,3 +194,24 @@ public sealed record TaskSummary(Guid Id, string Name, AnnotationTaskStatus Stat
 
 /// <summary>A suspended account, with the unfinished tasks that wait for it to be reactivated (or reassigned).</summary>
 public sealed record SuspensionView(UserView User, IReadOnlyList<TaskSummary> UnfinishedTasks);
+
+/// <summary>One frame's change against the previous frame, and whether the proposal makes it an anchor.</summary>
+public sealed record FrameChangeView(int Index, double Motion, double Appearance, double Score, bool IsProposed);
+
+/// <summary>A stretch between two proposed anchors and its share of the loop's change.</summary>
+public sealed record IntervalShareView(int Start, int End, double Share);
+
+/// <summary>
+/// The proposed anchors (UC-13, TC-EW-KF01): the first and last frames, plus one where half the change of a stretch
+/// holding more than 25% of it has built up, within 20% of the frames. Nothing is saved: PUT .../anchors does that.
+/// </summary>
+public sealed record AnchorProposalView(
+    Guid LoopId,
+    int FrameCount,
+    int MaxAnchors,
+    IReadOnlyList<int> Proposed,
+    IReadOnlyList<int> Saved,
+    double MotionWeight,
+    double AppearanceWeight,
+    IReadOnlyList<FrameChangeView> Frames,
+    IReadOnlyList<IntervalShareView> Intervals);

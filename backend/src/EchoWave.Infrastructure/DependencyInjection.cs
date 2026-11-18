@@ -38,6 +38,7 @@ public static class DependencyInjection
         services.AddHttpClient<RemotePythonPropagationService>(client => client.Timeout = Timeout.InfiniteTimeSpan);
         services.AddTransient<IPropagationService>(provider => provider.GetRequiredService<RemotePythonPropagationService>());
         services.AddTransient<ILoopDecoder>(provider => provider.GetRequiredService<RemotePythonPropagationService>());
+        services.AddTransient<IChangeScoreService>(provider => provider.GetRequiredService<RemotePythonPropagationService>());
 
         services.Configure<WorkerOptions>(configuration.GetSection("PropagationWorker"));
         services.AddSingleton<PropagationSignal>();

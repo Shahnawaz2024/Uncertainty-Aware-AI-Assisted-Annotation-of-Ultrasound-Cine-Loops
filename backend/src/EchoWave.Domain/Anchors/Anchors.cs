@@ -40,10 +40,11 @@ public static class AnchorRules
 }
 
 /// <summary>
-/// Proposes anchors from change scores (LLD 3.2). The change score of frame i is the mean absolute difference from
-/// frame i − 1 after downsampling to 128 x 128 and blurring (frame 0 has none). Starting from the first and last
-/// frames, an interval holding more than 25% of the total change gets an extra anchor where half of its change has
-/// built up, the interval with the most change first, while the anchors stay within 20% of the frames.
+/// Proposes anchors from change scores (LLD 3.2). The scores come from the inference service (POST /v1/change-scores):
+/// frame i against frame i − 1 after downsampling to 128 x 128 and blurring, from optical-flow motion and 1 − SSIM
+/// with equal weight (brief M7; DECISIONS.md), with frame 0 at 0. Starting from the first and last frames, an interval
+/// holding more than 25% of the total change gets an extra anchor where half of its change has built up, the interval
+/// with the most change first, while the anchors stay within 20% of the frames.
 /// </summary>
 public static class AnchorProposal
 {

@@ -149,8 +149,11 @@ internal static class Images
 }
 
 /// <summary>Stands in for the inference service: a rectangle on every untrusted frame with a fixed U, or an E07.</summary>
-public sealed class FakePropagationService(int width, int height) : IPropagationService
+public sealed class FakePropagationService(int width, int height) : IPropagationService, IChangeScoreService
 {
+    /// <summary>The change score of each frame; null spreads the change evenly over frames 1 to N − 1.</summary>
+    public double[]? ChangeScores { get; set; }
+
     public List<PropagationRequest> Requests { get; } = [];
 
     public double Uncertainty { get; set; } = 0.30;
@@ -195,6 +198,20 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
     public Task<PropagationServiceStatus> GetStatusAsync(CancellationToken ct) =>
         Task.FromResult(new PropagationServiceStatus("camus-unet", "testmodel001", "cpu", Ready, Busy: false));
 
+    public Task<ChangeScoreResult> ScoreAsync(Guid loopId, IReadOnlyList<FrameFile> frames, CancellationToken ct)
+    {
+        if (!Ready)
+        {
+            throw DomainException.ServiceUnavailable("The test service is switched off.");
+        }
+
+        var scores = ChangeScores ?? frames.Select(f => f.FrameIndex == 0 ? 0 : 1.0 / (frames.Count - 1)).ToArray();
+        var result = frames.OrderBy(f => f.FrameIndex)
+            .Select(f => new FrameChange(f.FrameIndex, scores[f.FrameIndex] * 10, scores[f.FrameIndex] / 10, scores[f.FrameIndex]))
+            .ToList();
+        return Task.FromResult(new ChangeScoreResult(result, 0.5, 0.5, 128, TimeSpan.Zero));
+    }
+
     /// <summary>Back to a ready service with U = 0.30 everywhere, so one test's settings do not leak into the next.</summary>
     public void Reset()
     {
@@ -209,6 +226,7 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
         FailOnCall = 0;
         Ready = true;
         Hold = null;
+        ChangeScores = null;
     }
 }
 

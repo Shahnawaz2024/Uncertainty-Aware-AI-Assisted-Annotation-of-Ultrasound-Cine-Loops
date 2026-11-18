@@ -202,6 +202,43 @@ public class RemotePythonPropagationServiceTests
         Assert.Equal("patient0451_4CH.mp4", Assert.Single(sent.Parts).FileName);
     }
 
+    [Fact]
+    public async Task Change_scores_send_every_frame_in_order_and_come_back_per_frame()
+    {
+        using var temp = new TempStore();
+        var paths = new List<FrameFile>();
+        for (var index = 0; index < 3; index++)
+        {
+            var stored = await temp.Store.WriteAsync($"loops/x/frames/{index:D6}.png", Images.Frame(4, 2, index), CancellationToken.None);
+            paths.Add(new FrameFile(index, stored.Path));
+        }
+
+        var handler = new StubHandler(_ => Json(HttpStatusCode.OK, new
+        {
+            request_id = "r1",
+            frame_count = 3,
+            size = 128,
+            weights = new { motion = 0.5, appearance = 0.5 },
+            seconds = 0.01,
+            frames = new[]
+            {
+                new { index = 2, motion = 0.3, appearance = 0.02, score = 0.75 },
+                new { index = 0, motion = 0.0, appearance = 0.0, score = 0.0 },
+                new { index = 1, motion = 0.1, appearance = 0.01, score = 0.25 },
+            },
+        }));
+
+        var result = await Client(handler, temp).ScoreAsync(Guid.NewGuid(), [paths[2], paths[0], paths[1]], CancellationToken.None);
+
+        Assert.Equal([0, 1, 2], result.Frames.Select(f => f.FrameIndex));
+        Assert.Equal((0.25, 0.1, 0.01), (result.Frames[1].Score, result.Frames[1].Motion, result.Frames[1].Appearance));
+        Assert.Equal((0.5, 0.5, 128), (result.MotionWeight, result.AppearanceWeight, result.Size));
+        var sent = Assert.Single(handler.Requests);
+        Assert.EndsWith("/v1/change-scores", sent.Uri);
+        Assert.Equal(["000000.png", "000001.png", "000002.png"], sent.Parts.Select(part => part.FileName));
+        Assert.All(sent.Parts, part => Assert.Equal("frames", part.Name));
+    }
+
     private static RemotePythonPropagationService Client(StubHandler handler, TempStore temp) =>
         new(
             new HttpClient(handler),
