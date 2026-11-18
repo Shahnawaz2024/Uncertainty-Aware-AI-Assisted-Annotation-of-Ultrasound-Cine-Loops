@@ -170,10 +170,10 @@ ASP.NET Core Web API on .NET 10 in the four projects of LLD 5.1, with EF Core 10
 | Project | Holds |
 |---|---|
 | `EchoWave.Domain` | Entities (LLD 6.1, 9.2) and rules: loop states, permitted actions and versions (6.3), score and flags (3.2), re-propagation and the review queue, anchors, error codes E01–E10 (11.1) |
-| `EchoWave.Application` | The services of each step, `IPropagationService` (5.5) and the propagation job runner |
+| `EchoWave.Application` | The services of each step (catalog, annotation, propagation, submission, review, approval, history, export), `IPropagationService` (5.5) and the propagation job runner |
 | `EchoWave.Infrastructure` | EF Core model and migrations, file store, inference-service client, background worker |
 | `EchoWave.Api` | Controllers, JWT sign-in with the three roles, errors as `{code, message, details}` |
-| `EchoWave.Tests` | xUnit: domain rules, infrastructure, and the API slice against PostgreSQL |
+| `EchoWave.Tests` | xUnit: domain rules, infrastructure, and the API (first slice, review and export) against PostgreSQL |
 
 ### Run it locally
 Once: a PostgreSQL 16 server (on the team Mac, a conda-forge copy in `~/.echowave`), and these user secrets for the
@@ -187,12 +187,13 @@ python -m echowave_inference                                          # inferenc
 dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, http://localhost:5278
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
-dotnet test backend/EchoWave.sln                                      # 127 tests; database tests skip without PostgreSQL
+python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
+dotnet test backend/EchoWave.sln                                      # 144 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
 
-### Endpoints of the first slice (under `/api`, with a JWT bearer token)
+### Endpoints (under `/api`, with a JWT bearer token)
 | Method and path | Who | Purpose |
 |---|---|---|
 | `POST /auth/login` | anyone | Sign in; returns the token |
@@ -201,22 +202,67 @@ In Development the API applies the migrations and creates the accounts `manager`
 | `POST /datasets/{id}/cine-loops` | Manager | Upload one loop: a NIfTI or video file (`.mp4`, `.mpg`, `.mpeg`, `.avi`; decoded by the inference service, which also gives a video's frame rate) or PNG/JPEG frames |
 | `POST /tasks`, `GET /tasks` | Manager; everyone | Create a task with its loops; list my tasks |
 | `GET /cine-loops/{id}` | assigned | The loop (size, frame count, frame rate) and its anchors |
-| `POST /cine-loops/{id}/open` | Annotator | Not started → In progress |
+| `POST /cine-loops/{id}/open` | Annotator | Not started → In progress; reopens a returned set (Returned for correction → In progress) |
 | `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set (the first and last frames always) |
-| `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator | Save a mask (PNG body) as a new revision |
+| `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator, Reviewer | Save a mask (PNG body) as a new revision; the reviewer's save under review is a correction |
 | `POST /cine-loops/{id}/propagation-jobs` | Annotator | Run propagation: 202 with the job |
 | `GET`, `DELETE /propagation-jobs/{id}` | assigned | Job status; cancel |
 | `GET /cine-loops/{id}/frames` | assigned | Each frame's anchor mark, current mask, U, A, R, flag and reason |
-| `GET /cine-loops/{id}/frames/{n}/image`, `.../mask` | assigned | Frame and mask PNGs |
+| `GET /cine-loops/{id}/frames/{n}/image`, `.../mask` | assigned | Frame and mask PNGs (the mask of the current set: working, under review, or approved) |
 | `GET /propagation-service/status` | anyone | Model, version, device and readiness |
+| `GET /cine-loops/{id}/completeness` | assigned | The five completeness checks with pass, fail or not yet, and canSubmit / canApprove |
+| `POST /cine-loops/{id}/submissions` | Annotator | Submit: writes Submitted version vN; the loop becomes Under review |
+| `GET /cine-loops/{id}/review-queue` | assigned | Pending frames lowest score first, progress "reviewed of to review", every frame's mask origin, score and decision |
+| `POST /cine-loops/{id}/frames/{n}/decision` | Reviewer | JSON `accept` or `reject` (202 with the re-propagation job); multipart `correct` with the mask |
+| `POST /cine-loops/{id}/returns`, `GET .../returns` | Reviewer; assigned | Return with a reason of 10 to 1000 characters; read the reasons |
+| `POST /cine-loops/{id}/approval` | Reviewer | Approve: writes Approved version vN+1 and locks the loop |
+| `GET /cine-loops/{id}/versions`, `.../versions/{n}`, `.../versions/{n}/frames/{f}/mask` | assigned | Version history, a version's manifest, its masks (read-only) |
+| `GET /cine-loops/{id}/history`, `.../frames/{n}/revisions` | assigned | The audit trail; one frame's stored record with every revision |
+| `POST /export-jobs`, `GET /export-jobs/{id}`, `.../file` | Manager, Reviewer | Export approved loops (`loopIds`, `taskId` or `datasetId`); the ZIP |
 
-Errors are `{code, message, details}` with the codes of LLD 11.1: E01 401, E02 403 or 409, E03 and E04 400, E05 and
-E06 409, E07 503, plus `Validation` (400 or 409) and `NotFound` (404).
+Errors are `{code, message, details}` with the codes of LLD 11.1: E01 401, E02 403 or 409, E03 and E04 400, E05, E06,
+E08, E09 and E10 409, E07 503, plus `Validation` (400 or 409) and `NotFound` (404).
 
 First end-to-end run (2026-11-12, patient0451 4CH, LV cavity, the ED and ES reference masks as anchors): the NIfTI
 was decoded through `/v1/decode`, the job stored 21 propagated masks in 6.9 s, the anchors stayed unchanged, the mean
 Dice was 0.935, every frame got U, R = 1 − U and the reason Agreement unavailable, and one request id ran through the
 logs of both services. Choices made where the LLD was silent are in [`docs/design/DECISIONS.md`](docs/design/DECISIONS.md).
+
+### Review, approval and export (Milestone M5)
+- **Submission** runs completeness checks 1 to 4. It then writes `versions/v{n}/` under the artifact root: a copy of
+  every frame's mask plus `manifest.json`, which lists each frame's origin, revision, U, A, R, flag reason and SHA-256.
+  A version never changes.
+- **Review.** The reviewer works through the queue:
+  - **Accept** a frame. It becomes trusted.
+  - **Correct** a frame. The mask is saved as a review revision linked to vN, and the frame becomes trusted.
+  - **Reject** a frame. The frames between the nearest trusted frames on each side are re-propagated as review
+    revisions. The rejected frame comes back to the queue as Re-propagated. A failed run changes nothing.
+- **Return** puts the reviewer's corrections into the working set as anchors. The intervals next to them go out of
+  date, so the Annotator propagates again before resubmitting.
+- **Approval** re-runs all five checks and writes vN+1: vN's masks with the review revisions on top, and every
+  decision. The loop is then read-only (E09).
+- **Export** writes a ZIP with three parts:
+  - `manifest.json`: per loop and frame, the index, label, origin, revision, score, flag, decision and hash.
+  - `masks/{loop}/{frame:06d}.png`: one 0/255 PNG per frame.
+  - `review_log.csv`: submissions, decisions, rejections, re-propagations, returns and approval, each with the time
+    and the user.
+- **The five checks:**
+  1. Every frame has a mask.
+  2. Every anchor has a drawn mask.
+  3. Nothing is out of date.
+  4. No job is running.
+  5. Every flagged or re-propagated frame has a decision.
+
+  The LLD names five checks without listing them, so this list is decision 20.
+
+Real-data check (2026-11-18, `run_camus_loop.py --review`, patient0451 4CH, LV cavity):
+- **Submission:** 21 propagated frames (mean Dice 0.935) were submitted as v1.
+- **Correction:** frame 12 had both the lowest Dice (0.906) and the lowest score. It was corrected with its reference
+  mask.
+- **Rejection:** rejecting frame 15 re-propagated frames 12–22 in 2.6 s, and every frame outside that range was
+  unchanged.
+- **Approval and export:** the rest were accepted and v2 was approved. The export is 65 KB, with 23 masks, a 23-frame
+  manifest and 26 review-log rows. The exported masks have a mean Dice of 0.944. All checks passed.
 
 ## Team rules
 - Never commit directly to `main`; create a branch for each task and open a Pull Request into `main`.
