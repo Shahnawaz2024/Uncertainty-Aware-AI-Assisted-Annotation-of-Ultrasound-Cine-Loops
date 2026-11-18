@@ -139,6 +139,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.HasOne<CineLoop>().WithMany().HasForeignKey(x => x.LoopId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedBy).OnDelete(DeleteBehavior.Restrict);
             e.HasMany(x => x.Intervals).WithOne().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Cascade);
+            e.ToTable(t => t.HasCheckConstraint(
+                "ck_propagation_jobs_repropagation",
+                "(purpose = 'Repropagation') = (version_number IS NOT NULL AND rejected_frame IS NOT NULL)"));
         });
 
         model.Entity<PropagationInterval>(e =>
@@ -193,6 +196,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("export_jobs");
             e.Property(x => x.Id).ValueGeneratedNever();
+            e.Property(x => x.LoopIds).HasColumnType("uuid[]");
             e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedBy).OnDelete(DeleteBehavior.Restrict);
         });
 
