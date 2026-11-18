@@ -152,10 +152,15 @@ public sealed class CineLoop
         EnsureStatus(LoopStatus.InProgress, "edited");
     }
 
-    /// <summary>Accept, correct and re-propagate: the task's Expert Reviewer, while the loop is Under review.</summary>
+    /// <summary>Accept, correct and re-propagate: the task's Expert Reviewer, while the loop is Under review (E09 once approved).</summary>
     public void EnsureReviewableBy(User user, AnnotationTask task)
     {
         EnsureActor(user, task, task.ReviewerId);
+        if (Status == LoopStatus.Approved)
+        {
+            throw DomainException.ReadOnly(Status);
+        }
+
         EnsureStatus(LoopStatus.UnderReview, "reviewed");
     }
 

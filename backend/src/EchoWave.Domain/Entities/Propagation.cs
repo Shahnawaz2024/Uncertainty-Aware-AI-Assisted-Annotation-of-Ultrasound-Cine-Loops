@@ -1,5 +1,6 @@
 using EchoWave.Domain.Propagation;
 using EchoWave.Domain.Quality;
+using EchoWave.Domain.Review;
 
 namespace EchoWave.Domain.Entities;
 
@@ -43,6 +44,12 @@ public sealed class PropagationJob
 
     public string? Error { get; private set; }
 
+    /// <summary>For a re-propagation, the submitted version vN whose review revisions it writes.</summary>
+    public int? VersionNumber { get; private set; }
+
+    /// <summary>For a re-propagation, the frame the reviewer rejected; it is recorded as Re-propagated when the run succeeds.</summary>
+    public int? RejectedFrame { get; private set; }
+
     public IReadOnlyList<PropagationInterval> Intervals => _intervals;
 
     public int IntervalsDone => _intervals.Count(interval => interval.Status == IntervalStatus.Succeeded);
@@ -75,6 +82,30 @@ public sealed class PropagationJob
             job._intervals.Add(new PropagationInterval(job.Id, interval));
         }
 
+        return job;
+    }
+
+    /// <summary>
+    /// The reviewer rejected a frame of submitted version vN: one job over the interval between its nearest trusted
+    /// frames (LLD 3.2, UC-20). E06 if the loop already has an active job.
+    /// </summary>
+    public static PropagationJob QueueRepropagation(
+        Guid loopId,
+        RepropagationPlan plan,
+        int versionNumber,
+        string modelId,
+        Guid reviewerId,
+        IEnumerable<PropagationJob> jobsOfLoop,
+        DateTimeOffset at)
+    {
+        if (versionNumber < 1)
+        {
+            throw DomainException.Invalid("A re-propagation belongs to a submitted version.");
+        }
+
+        var job = Queue(loopId, JobPurpose.Repropagation, [plan.Interval], modelId, reviewerId, jobsOfLoop, at);
+        job.VersionNumber = versionNumber;
+        job.RejectedFrame = plan.RejectedFrame;
         return job;
     }
 

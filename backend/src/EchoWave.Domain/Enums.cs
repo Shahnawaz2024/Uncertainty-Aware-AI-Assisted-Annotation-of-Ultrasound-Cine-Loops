@@ -110,6 +110,14 @@ public enum FlagReason
     EmptyMask,
 }
 
+/// <summary>What an export package holds: loops chosen by id, or the approved loops of one task or one dataset (LLD 3.3).</summary>
+public enum ExportScope
+{
+    Loops,
+    Task,
+    Dataset,
+}
+
 public enum ExportStatus
 {
     Queued,

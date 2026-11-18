@@ -1,15 +1,31 @@
 namespace EchoWave.Domain.Entities;
 
-/// <summary>An export package of approved versions (table export_jobs). Exporting is built in a later phase.</summary>
+/// <summary>
+/// An export package of approved versions (table export_jobs): the loops asked for by id, or the approved loops of a
+/// task or a dataset. Built during the request (docs/design/DECISIONS.md): Queued, then Running, then Succeeded with the ZIP or Failed.
+/// </summary>
 public sealed class ExportJob
 {
     private ExportJob()
     {
     }
 
-    public ExportJob(Guid requestedBy, DateTimeOffset createdAt)
+    public ExportJob(Guid requestedBy, ExportScope scope, Guid? scopeId, IReadOnlyCollection<Guid> loopIds, DateTimeOffset createdAt)
     {
+        if (loopIds.Count == 0)
+        {
+            throw DomainException.Invalid("An export needs at least one cine loop.");
+        }
+
+        if ((scope == ExportScope.Loops) != (scopeId is null))
+        {
+            throw DomainException.Invalid("A task or dataset export names its task or dataset; an export of loops names none.");
+        }
+
         RequestedBy = requestedBy;
+        Scope = scope;
+        ScopeId = scopeId;
+        LoopIds = [.. loopIds.Distinct()];
         CreatedAt = createdAt;
     }
 
@@ -17,14 +33,61 @@ public sealed class ExportJob
 
     public Guid RequestedBy { get; private set; }
 
+    public ExportScope Scope { get; private set; }
+
+    /// <summary>The task or dataset, for those scopes.</summary>
+    public Guid? ScopeId { get; private set; }
+
+    /// <summary>The approved loops in the package.</summary>
+    public List<Guid> LoopIds { get; private set; } = [];
+
     public ExportStatus Status { get; private set; } = ExportStatus.Queued;
 
     /// <summary>exports/{id}.zip under the artifact root once built.</summary>
     public string? ZipPath { get; private set; }
 
+    public long? SizeBytes { get; private set; }
+
+    public string? Error { get; private set; }
+
     public DateTimeOffset CreatedAt { get; private set; }
 
     public DateTimeOffset? FinishedAt { get; private set; }
+
+    public void Start()
+    {
+        if (Status != ExportStatus.Queued)
+        {
+            throw new InvalidOperationException($"Only a queued export can start; this one is {Status}.");
+        }
+
+        Status = ExportStatus.Running;
+    }
+
+    public void Succeed(string zipPath, long sizeBytes, DateTimeOffset at)
+    {
+        EnsureRunning();
+        ZipPath = Guard.Text(zipPath, "The ZIP path", 1000);
+        SizeBytes = sizeBytes;
+        Status = ExportStatus.Succeeded;
+        FinishedAt = at;
+    }
+
+    public void Fail(string error, DateTimeOffset at)
+    {
+        EnsureRunning();
+        Error = Guard.Text(error, "The error", 2000);
+        Status = ExportStatus.Failed;
+        FinishedAt = at;
+    }
+
+    private void EnsureRunning()
+    {
+        if (Status != ExportStatus.Running)
+        {
+            throw new InvalidOperationException($"Only a running export can finish; this one is {Status}.");
+        }
+    }
 }
 
 /// <summary>An append-only record of who did what (table audit_log). Rows are only ever added.</summary>
