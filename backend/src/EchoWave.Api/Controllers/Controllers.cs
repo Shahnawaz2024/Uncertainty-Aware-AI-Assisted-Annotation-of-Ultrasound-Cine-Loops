@@ -121,12 +121,13 @@ public sealed class CineLoopsController(
     AccountService accounts,
     AnnotationService annotations,
     PropagationJobService jobs,
-    LoopQueryService queries) : ApiController(accounts)
+    LoopQueryService queries,
+    ReviewService review) : ApiController(accounts)
 {
     [HttpGet("{id:guid}")]
     public async Task<LoopView> Get(Guid id, CancellationToken ct) => await queries.GetAsync(await ActorAsync(ct), id, ct);
 
-    /// <summary>The Annotator opens the loop: Not started → In progress.</summary>
+    /// <summary>The Annotator opens the loop (Not started → In progress) or reopens a returned set (Returned for correction → In progress).</summary>
     [HttpPost("{id:guid}/open")]
     [Authorize(Roles = "Annotator")]
     public async Task<LoopView> Open(Guid id, CancellationToken ct) => await annotations.OpenAsync(await ActorAsync(ct), id, ct);
@@ -137,16 +138,26 @@ public sealed class CineLoopsController(
     public async Task<LoopView> SaveAnchors(Guid id, SaveAnchorsRequest request, CancellationToken ct) =>
         await annotations.SaveAnchorsAsync(await ActorAsync(ct), id, request.Anchors, ct);
 
-    /// <summary>Save a mask (Annotator): the body is an 8-bit PNG at frame size, 0 background and 255 structure. A new revision.</summary>
+    /// <summary>
+    /// Save a mask: the body is an 8-bit PNG at frame size, 0 background and 255 structure. A new revision. The Annotator
+    /// saves into the working set; the Expert Reviewer's save, while Under review, is a correction (a review revision).
+    /// </summary>
     [HttpPut("{id:guid}/frames/{frame:int}/mask")]
-    [Authorize(Roles = "Annotator")]
+    [Authorize(Roles = "Annotator,ExpertReviewer")]
     [Consumes("image/png")]
     [RequestSizeLimit(Limits.MaskBytes)]
     public async Task<SavedMask> SaveMask(Guid id, int frame, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
         await Request.Body.CopyToAsync(buffer, ct);
-        return await annotations.SaveMaskAsync(await ActorAsync(ct), id, frame, buffer.ToArray(), ct);
+        var actor = await ActorAsync(ct);
+        if (actor.Role == Role.ExpertReviewer)
+        {
+            var corrected = await review.CorrectAsync(actor, id, frame, buffer.ToArray(), ct);
+            return new SavedMask(frame, corrected.RevisionNo ?? 0);
+        }
+
+        return await annotations.SaveMaskAsync(actor, id, frame, buffer.ToArray(), ct);
     }
 
     /// <summary>Every frame: anchor or not, its current mask, and its latest U, A, R, flag and reason.</summary>
