@@ -36,6 +36,8 @@ public sealed class User
 
     public void ChangeRole(Role role) => Role = role;
 
+    public void Rename(string displayName) => DisplayName = Guard.Text(displayName, "The display name");
+
     public void Suspend() => IsSuspended = true;
 
     public void Reinstate() => IsSuspended = false;

@@ -155,6 +155,13 @@ public static class EnumText
         _ => status.ToString(),
     };
 
+    /// <summary>The role as the screens and messages show it.</summary>
+    public static string Display(this Role role) => role switch
+    {
+        Role.ExpertReviewer => "Expert Reviewer",
+        _ => role.ToString(),
+    };
+
     /// <summary>The CAMUS label k of a structure: binary mask = (label == k) * 255.</summary>
     public static int CamusLabel(this TargetStructure structure) => (int)structure;
 }
