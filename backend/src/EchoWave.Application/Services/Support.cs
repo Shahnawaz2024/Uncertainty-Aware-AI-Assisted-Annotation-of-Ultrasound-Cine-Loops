@@ -17,7 +17,12 @@ public static class ApplicationServices
         .AddScoped<CatalogService>()
         .AddScoped<AnnotationService>()
         .AddScoped<PropagationJobService>()
-        .AddScoped<LoopQueryService>();
+        .AddScoped<LoopQueryService>()
+        .AddScoped<SubmissionService>()
+        .AddScoped<ReviewService>()
+        .AddScoped<ApprovalService>()
+        .AddScoped<HistoryService>()
+        .AddScoped<ExportService>();
 }
 
 /// <summary>Who may act: active accounts in the right role, and only the people of a loop's task.</summary>
@@ -47,7 +52,38 @@ internal static class Access
 internal static class Audit
 {
     public static void Record(IAppDbContext db, DateTimeOffset at, User actor, string action, string entityType, Guid entityId, Guid? loopId = null, object? details = null) =>
-        db.AuditLog.Add(new AuditLogEntry(at, actor.Id, action, entityType, entityId, loopId, details is null ? null : JsonSerializer.Serialize(details)));
+        Record(db, at, actor.Id, action, entityType, entityId, loopId, details);
+
+    /// <summary>A row with no user is the system's own (a background job finishing).</summary>
+    public static void Record(IAppDbContext db, DateTimeOffset at, Guid? userId, string action, string entityType, Guid entityId, Guid? loopId = null, object? details = null) =>
+        db.AuditLog.Add(new AuditLogEntry(at, userId, action, entityType, entityId, loopId, details is null ? null : JsonSerializer.Serialize(details)));
+}
+
+/// <summary>The mask rules of LLD 9.4 for an uploaded PNG: E04 unless it is frame-sized, holds only 0 and 255, and is not empty.</summary>
+internal static class MaskInput
+{
+    public static GrayImage Validate(IImageCodec codec, byte[] png, CineLoop loop)
+    {
+        var image = codec.TryDecodeGray(png) ?? throw new DomainException(
+            ErrorCode.E04, ErrorKind.Invalid, "The annotation is empty or incomplete.",
+            new Dictionary<string, object?> { ["reason"] = "The mask is not a PNG image." });
+        long structurePixels = 0;
+        var binary = true;
+        foreach (var value in image.Pixels)
+        {
+            if (value == 255)
+            {
+                structurePixels++;
+            }
+            else if (value != 0)
+            {
+                binary = false;
+            }
+        }
+
+        MaskRules.EnsureValid(image.Width, image.Height, loop.Width, loop.Height, binary, structurePixels);
+        return image;
+    }
 }
 
 internal static class Loops
@@ -63,6 +99,22 @@ internal static class Loops
 
         var task = await db.Tasks.SingleAsync(t => t.Id == taskId, ct);
         return (loop, task);
+    }
+
+    /// <summary>NotFound for a frame number outside the loop.</summary>
+    public static void EnsureFrame(CineLoop loop, int frameIndex)
+    {
+        if (frameIndex < 0 || frameIndex >= loop.FrameCount)
+        {
+            throw DomainException.NotFound($"Frame {frameIndex}");
+        }
+    }
+
+    /// <summary>The task's status from all its loops: Completed once every loop is approved (UC-22).</summary>
+    public static async Task UpdateTaskStatusAsync(IAppDbContext db, AnnotationTask task, CineLoop changed, CancellationToken ct)
+    {
+        var others = await db.CineLoops.Where(l => l.TaskId == task.Id && l.Id != changed.Id).Select(l => l.Status).ToListAsync(ct);
+        task.UpdateStatus([.. others, changed.Status]);
     }
 
     public static async Task<LoopView> ViewAsync(IAppDbContext db, CineLoop loop, CancellationToken ct)

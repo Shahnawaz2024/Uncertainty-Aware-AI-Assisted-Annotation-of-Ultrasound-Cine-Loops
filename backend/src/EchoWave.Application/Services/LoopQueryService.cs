@@ -22,7 +22,9 @@ public sealed class LoopQueryService(IAppDbContext db, IArtifactStore store)
             .ToDictionary(a => a.FrameIndex, a => new MaskView(a.CurrentRevisionNo, a.Current!.Origin, a.IsOutOfDate));
 
         // The newest job that scored a frame gives its result; results exist only for intervals that succeeded.
-        var jobs = await db.PropagationJobs.Where(j => j.LoopId == loop.Id).Select(j => new { j.Id, j.CreatedAt }).ToListAsync(ct);
+        // Re-propagations belong to a review and are shown by the review queue.
+        var jobs = await db.PropagationJobs.Where(j => j.LoopId == loop.Id && j.Purpose == JobPurpose.Propagation)
+            .Select(j => new { j.Id, j.CreatedAt }).ToListAsync(ct);
         var jobIds = jobs.Select(j => j.Id).ToArray();
         var created = jobs.ToDictionary(j => j.Id, j => j.CreatedAt);
         var results = (await db.FrameResults.AsNoTracking().Where(r => jobIds.Contains(r.JobId)).ToListAsync(ct))
@@ -44,10 +46,26 @@ public sealed class LoopQueryService(IAppDbContext db, IArtifactStore store)
         return await store.ReadAsync(frame.ImagePath, ct);
     }
 
-    /// <summary>The frame's current working mask: 8-bit PNG, 0 background and 255 structure.</summary>
+    /// <summary>
+    /// The frame's mask in the loop's current set, as 8-bit PNG (0 background, 255 structure): the review set (vN plus
+    /// review revisions) while Under review, the approved version once Approved, else the working set.
+    /// </summary>
     public async Task<byte[]> MaskAsync(User actor, Guid loopId, int frameIndex, CancellationToken ct)
     {
         var loop = await LoadAsync(actor, loopId, ct);
+        if (loop.Status == LoopStatus.UnderReview)
+        {
+            Loops.EnsureFrame(loop, frameIndex);
+            var set = await Sets.LoadReviewAsync(db, store, loop, loop.LatestVersion, ct);
+            return await store.ReadAsync(set[frameIndex].MaskPath, ct);
+        }
+
+        if (loop.Status == LoopStatus.Approved)
+        {
+            Loops.EnsureFrame(loop, frameIndex);
+            return await store.ReadAsync(ArtifactPaths.VersionMask(loop.Id, loop.LatestVersion, frameIndex), ct);
+        }
+
         var annotation = await db.Annotations.AsNoTracking().Include(a => a.Revisions)
             .SingleOrDefaultAsync(a => a.LoopId == loop.Id && a.FrameIndex == frameIndex && a.Scope == AnnotationScope.Working, ct);
         var path = annotation?.Current?.MaskPath ?? throw DomainException.NotFound($"A mask for frame {frameIndex}");

@@ -1,4 +1,5 @@
 using EchoWave.Application.Abstractions;
+using EchoWave.Application.Services;
 using EchoWave.Domain;
 using EchoWave.Domain.Entities;
 using EchoWave.Domain.Propagation;
@@ -104,6 +105,17 @@ public sealed class PropagationJobRunner(
         }
 
         job.Finish(clock.GetUtcNow());
+        Audit.Record(db, clock.GetUtcNow(), (Guid?)null,
+            job.Purpose == JobPurpose.Repropagation ? "RepropagationFinished" : "PropagationFinished", nameof(PropagationJob), job.Id, job.LoopId,
+            new
+            {
+                status = job.Status.ToString(),
+                intervalsDone = job.IntervalsDone,
+                intervalsTotal = job.Intervals.Count,
+                version = job.VersionNumber,
+                rejectedFrame = job.RejectedFrame,
+                error = job.Intervals.FirstOrDefault(i => i.Error is not null)?.Error,
+            });
         await db.SaveChangesAsync(ct);
         logger.LogInformation("Job {JobId}: {Status}, {Done} of {Total} interval(s) done", job.Id, job.Status, job.IntervalsDone, job.Intervals.Count);
         return true;
@@ -153,6 +165,20 @@ public sealed class PropagationJobRunner(
             throw new InvalidOperationException("The model did not return every frame of the interval.");
         }
 
+        // A re-propagation stores its results under the loop's lock, after the model call, so a decision made meanwhile is
+        // seen: an accepted or corrected frame is trusted and never overwritten (LLD 3.2 rule 3).
+        await using var transaction = run.Scope == AnnotationScope.Review ? await db.BeginTransactionAsync(ct) : null;
+        var trustedInReview = new HashSet<int>();
+        if (transaction is not null)
+        {
+            await db.LockLoopAsync(run.Loop.Id, ct);
+            trustedInReview = (await db.ReviewDecisions.AsNoTracking()
+                    .Where(d => d.LoopId == run.Loop.Id && d.VersionNumber == run.VersionNumber && d.IsTrusted)
+                    .Select(d => d.FrameIndex)
+                    .ToListAsync(ct))
+                .ToHashSet();
+        }
+
         var now = clock.GetUtcNow();
         var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.ModelId == result.ModelId && m.Version == result.ModelVersion, ct);
         if (model is null)
@@ -163,7 +189,7 @@ public sealed class PropagationJobRunner(
 
         foreach (var index in interval.InnerFrames)
         {
-            if (run.Anchors.Contains(index))
+            if (run.Anchors.Contains(index) || trustedInReview.Contains(index))
             {
                 continue; // a trusted frame is never overwritten
             }
@@ -186,8 +212,27 @@ public sealed class PropagationJobRunner(
             annotation.MarkUpToDate();
         }
 
+        if (job.RejectedFrame is { } rejected && interval.Contains(rejected))
+        {
+            // The rejected frame is recorded as Re-propagated, so it returns to the queue for a new decision (LLD 3.2 rule 4).
+            var decision = await db.ReviewDecisions.SingleOrDefaultAsync(
+                d => d.LoopId == run.Loop.Id && d.VersionNumber == run.VersionNumber && d.FrameIndex == rejected, ct);
+            if (decision is null)
+            {
+                db.ReviewDecisions.Add(new ReviewDecision(run.Loop.Id, run.VersionNumber!.Value, rejected, DecisionType.Repropagated, job.RequestedBy, now));
+            }
+            else
+            {
+                decision.Change(DecisionType.Repropagated, job.RequestedBy, now);
+            }
+        }
+
         job.IntervalSucceeded(interval);
         await db.SaveChangesAsync(ct);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(ct);
+        }
     }
 
     /// <summary>The current mask of a trusted frame: its review revision during review, else its working mask.</summary>
@@ -250,7 +295,7 @@ public sealed class PropagationJobRunner(
             task,
             task.EffectiveThreshold(dataset),
             review ? AnnotationScope.Review : AnnotationScope.Working,
-            review ? loop.LatestVersion : null,
+            review ? job.VersionNumber : null,
             anchors.ToHashSet());
     }
 

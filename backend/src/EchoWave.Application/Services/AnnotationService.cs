@@ -9,17 +9,28 @@ namespace EchoWave.Application.Services;
 /// <summary>Opening a loop, anchors and masks (module M4 of LLD 5.2).</summary>
 public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, IImageCodec codec, TimeProvider clock)
 {
-    /// <summary>The Annotator opens the loop: Not started → In progress (decision 5 in docs/design/DECISIONS.md).</summary>
+    /// <summary>
+    /// The Annotator opens the loop: Not started → In progress (decision 5 in docs/design/DECISIONS.md), or reopens a
+    /// set returned for correction: Returned for correction → In progress.
+    /// </summary>
     public async Task<LoopView> OpenAsync(User actor, Guid loopId, CancellationToken ct)
     {
         var (loop, task) = await Loops.LoadWithTaskAsync(db, loopId, ct);
         var before = loop.Status;
-        loop.Open(actor, task);
+        if (before == LoopStatus.ReturnedForCorrection)
+        {
+            loop.Reopen(actor, task);
+        }
+        else
+        {
+            loop.Open(actor, task);
+        }
+
         if (loop.Status != before)
         {
-            var others = await db.CineLoops.Where(l => l.TaskId == task.Id && l.Id != loop.Id).Select(l => l.Status).ToListAsync(ct);
-            task.UpdateStatus([.. others, loop.Status]);
-            Audit.Record(db, clock.GetUtcNow(), actor, "LoopOpened", nameof(CineLoop), loop.Id, loop.Id);
+            await Loops.UpdateTaskStatusAsync(db, task, loop, ct);
+            Audit.Record(db, clock.GetUtcNow(), actor, before == LoopStatus.ReturnedForCorrection ? "LoopReopened" : "LoopOpened",
+                nameof(CineLoop), loop.Id, loop.Id);
             await db.SaveChangesAsync(ct);
         }
 
@@ -62,24 +73,7 @@ public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, II
             throw DomainException.NotFound($"Frame {frameIndex}");
         }
 
-        var image = codec.TryDecodeGray(png) ?? throw new DomainException(
-            ErrorCode.E04, ErrorKind.Invalid, "The annotation is empty or incomplete.",
-            new Dictionary<string, object?> { ["reason"] = "The mask is not a PNG image." });
-        long structurePixels = 0;
-        var binary = true;
-        foreach (var value in image.Pixels)
-        {
-            if (value == 255)
-            {
-                structurePixels++;
-            }
-            else if (value != 0)
-            {
-                binary = false;
-            }
-        }
-
-        MaskRules.EnsureValid(image.Width, image.Height, loop.Width, loop.Height, binary, structurePixels);
+        var image = MaskInput.Validate(codec, png, loop);
 
         var annotation = await db.Annotations.Include(a => a.Revisions)
             .SingleOrDefaultAsync(a => a.LoopId == loop.Id && a.FrameIndex == frameIndex && a.Scope == AnnotationScope.Working, ct);

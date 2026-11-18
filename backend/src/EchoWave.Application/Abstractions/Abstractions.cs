@@ -1,5 +1,6 @@
 using EchoWave.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EchoWave.Application.Abstractions;
 
@@ -44,6 +45,15 @@ public interface IAppDbContext
 
     /// <summary>Forgets every tracked change, after a failed transaction.</summary>
     void ClearChanges();
+
+    /// <summary>Starts a transaction; every SaveChangesAsync inside it commits together, or none does.</summary>
+    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Locks the loop's row until the transaction ends (SELECT ... FOR UPDATE), so submission, review, return and
+    /// approval of one loop run one at a time and a version number is written once.
+    /// </summary>
+    Task LockLoopAsync(Guid loopId, CancellationToken ct);
 }
 
 /// <summary>A file written to the artifact store, with its SHA-256.</summary>

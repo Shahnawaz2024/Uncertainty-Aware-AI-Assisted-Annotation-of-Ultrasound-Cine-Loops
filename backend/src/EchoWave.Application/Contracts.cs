@@ -1,5 +1,6 @@
 using EchoWave.Domain;
 using EchoWave.Domain.Entities;
+using EchoWave.Domain.Review;
 
 namespace EchoWave.Application;
 
@@ -100,3 +101,86 @@ public sealed record CreateTaskCommand(
     double? ThresholdOverride,
     DateOnly? DueDate,
     IReadOnlyList<Guid> LoopIds);
+
+/// <summary>A person named in a view.</summary>
+public sealed record PersonView(Guid Id, string DisplayName);
+
+/// <summary>A submitted or approved version in the loop's history (FR-SH-10).</summary>
+public sealed record VersionView(int Number, VersionKind Kind, int? BasedOn, PersonView CreatedBy, DateTimeOffset CreatedAt, int FrameCount);
+
+/// <summary>One completeness check as screen 12 shows it.</summary>
+public sealed record CheckView(CompletenessCheck Check, CheckStatus Status, string Message, IReadOnlyList<int> Frames);
+
+/// <summary>The five completeness checks of the loop's current set (UC-16).</summary>
+public sealed record CompletenessView(LoopStatus Status, int? Version, IReadOnlyList<CheckView> Checks, bool CanSubmit, bool CanApprove);
+
+/// <summary>A frame of the set under review: its current mask, the score of its last propagated mask and the decision.</summary>
+public sealed record ReviewFrameView(
+    int Index,
+    bool IsAnchor,
+    bool IsTrusted,
+    RevisionOrigin Origin,
+    AnnotationScope Scope,
+    int RevisionNo,
+    double? Uncertainty,
+    double? Agreement,
+    double? Score,
+    bool IsFlagged,
+    FlagReason? FlagReason,
+    DecisionType? Decision,
+    PersonView? DecidedBy,
+    DateTimeOffset? DecidedAt);
+
+/// <summary>The reviewer's queue (UC-17, UC-18): pending frames lowest score first, progress "2 of 5", and every frame.</summary>
+public sealed record ReviewQueueView(
+    Guid LoopId,
+    int Version,
+    int Reviewed,
+    int ToReview,
+    IReadOnlyList<ReviewFrameView> Pending,
+    IReadOnlyList<ReviewFrameView> Frames,
+    JobView? ActiveJob);
+
+/// <summary>A decision on one frame, with the progress after it.</summary>
+public sealed record DecisionView(int FrameIndex, DecisionType Decision, bool IsTrusted, PersonView DecidedBy, DateTimeOffset DecidedAt, int? RevisionNo, int Reviewed, int ToReview);
+
+/// <summary>A set returned for correction (UC-21).</summary>
+public sealed record ReturnView(Guid Id, int Version, string Reason, PersonView Reviewer, DateTimeOffset ReturnedAt, IReadOnlyList<int> CorrectedFramesCopied);
+
+/// <summary>One audit row of a loop (TC-EW-SH03).</summary>
+public sealed record HistoryEntryView(long Id, DateTimeOffset At, PersonView? User, string Action, string EntityType, Guid EntityId, System.Text.Json.JsonElement? Details);
+
+public sealed record RevisionView(
+    AnnotationScope Scope,
+    int? Version,
+    int RevisionNo,
+    RevisionOrigin Origin,
+    PersonView? Author,
+    string? Model,
+    string? Sha256,
+    DateTimeOffset CreatedAt,
+    bool IsCurrent);
+
+/// <summary>Everything stored about one frame's annotation (TC-EW-SH03): type, structure, label, origin and every revision.</summary>
+public sealed record FrameRecordView(
+    int Index,
+    AnnotationType AnnotationType,
+    TargetStructure Structure,
+    int Label,
+    bool IsAnchor,
+    IReadOnlyList<RevisionView> Revisions);
+
+public sealed record ExportRequest(IReadOnlyList<Guid>? LoopIds, Guid? TaskId, Guid? DatasetId);
+
+public sealed record ExportJobView(
+    Guid Id,
+    ExportScope Scope,
+    Guid? ScopeId,
+    IReadOnlyList<Guid> LoopIds,
+    ExportStatus Status,
+    PersonView RequestedBy,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? FinishedAt,
+    long? SizeBytes,
+    string? Error,
+    string? FileUrl);

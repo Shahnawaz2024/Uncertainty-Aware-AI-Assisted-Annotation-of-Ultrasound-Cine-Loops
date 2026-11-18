@@ -19,6 +19,17 @@ public static partial class ArtifactPaths
             ? $"loops/{loopId}/masks/{frame}/r{revision:D4}.png"
             : $"loops/{loopId}/masks/{frame}/v{versionNumber}/r{revision:D4}.png";
 
+    /// <summary>A submitted or approved version: manifest.json and one mask per frame (LLD 9.1, 9.5).</summary>
+    public static string VersionManifest(Guid loopId, int version) => $"loops/{loopId}/versions/v{version}/manifest.json";
+
+    /// <summary>The mask of one frame in a version, as the manifest names it relative to the version folder.</summary>
+    public static string VersionMaskInFolder(int frame) => $"masks/{frame:D6}.png";
+
+    public static string VersionMask(Guid loopId, int version, int frame) => $"loops/{loopId}/versions/v{version}/{VersionMaskInFolder(frame)}";
+
+    /// <summary>An export package (LLD 9.5).</summary>
+    public static string Export(Guid exportId) => $"exports/{exportId}.zip";
+
     /// <summary>A propagation output: kind is fused, fwd or bwd.</summary>
     public static string JobMask(Guid loopId, Guid jobId, string kind, int frame) => $"loops/{loopId}/jobs/{jobId}/{kind}/{frame:D6}.png";
 

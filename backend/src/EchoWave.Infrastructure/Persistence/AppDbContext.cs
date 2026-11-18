@@ -4,6 +4,7 @@ using EchoWave.Domain;
 using EchoWave.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EchoWave.Infrastructure.Persistence;
 
@@ -45,6 +46,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<AuditLogEntry> AuditLog => Set<AuditLogEntry>();
 
     public void ClearChanges() => ChangeTracker.Clear();
+
+    public Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken ct) => Database.BeginTransactionAsync(ct);
+
+    public Task LockLoopAsync(Guid loopId, CancellationToken ct) =>
+        Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM cine_loops WHERE id = {loopId} FOR UPDATE", ct);
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
