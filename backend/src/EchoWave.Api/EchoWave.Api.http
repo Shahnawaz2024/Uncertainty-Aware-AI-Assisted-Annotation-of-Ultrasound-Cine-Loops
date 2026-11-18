@@ -88,6 +88,11 @@ Authorization: Bearer {{annotator.response.body.token}}
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/open
 Authorization: Bearer {{annotator.response.body.token}}
 
+### Proposed anchors: each frame's change score and the first and last frames plus extras, within 20% (Annotator)
+# Saves nothing; the step below saves the anchors the Annotator keeps. 503 (E07) without the inference service.
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/anchor-proposal
+Authorization: Bearer {{annotator.response.body.token}}
+
 ### Anchors: the ED and ES frames, the first and the last (Annotator)
 PUT {{api}}/api/cine-loops/{{loop.response.body.id}}/anchors
 Authorization: Bearer {{annotator.response.body.token}}

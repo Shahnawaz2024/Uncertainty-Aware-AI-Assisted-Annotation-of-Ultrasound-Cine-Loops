@@ -35,11 +35,12 @@ these, fold it into the LLD. If you disagree, change the code to match the team'
 | 28 | Account rules | Usernames: 3–64 of `a-z 0-9 . - _`, stored in lower case, unique (409). Passwords: 10–128 characters, set by the Manager at creation or by a reset (`PUT /users/{id}/password`); there is no self-service change yet. The last active Manager cannot be suspended or demoted, and a Manager cannot suspend their own account; editing and suspending lock the account and the active Managers so two Managers cannot remove each other at once. Suspending is allowed with unfinished tasks; the reply lists them (reassignment is not built) | LLD 9.4 has no account fields; these keep the platform administrable | `AccountRules`, `AccountService` |
 | 29 | Idempotency-Key | Optional header on propagation start, submission, approval and export (LLD 11.2, brief M6), and also on frame decisions (a reject starts a job) and returns. Kept per user and key in `idempotency_keys`. Same key and request (method, path, query, media type, body; a multipart boundary is ignored): the first response again with `Idempotent-Replayed: true`. Same key, different request: 409 `Validation`. A key still running: 409. Only 2xx responses are stored, for 24 hours; a failed request changed nothing (LLD 3.4), so its key may be sent again. A pending key older than 2 minutes (the API stopped mid-request) is taken over | LLD 11.2 names the mechanism only; storing only successes avoids replaying a stale error after the cause is fixed | `IdempotencyMiddleware` |
 | 30 | CI database | The workflow's PostgreSQL 16 container uses `trust` authentication, so no password is kept in the repository; `ECHOWAVE_REQUIRE_TEST_DB=1` turns a missing database into failed tests instead of skipped ones. PyTorch comes from the CPU-only index to keep the download small | A CI run must not pass by skipping the database and API tests | `.github/workflows/ci.yml`, `TestDatabase` |
+| 31 | Change score | Brief M7, not LLD 3.2's mean absolute difference (agreed with the user on 2026-11-18). Frames shrunk to 128 x 128 (area interpolation) and blurred (Gaussian 5 x 5, σ 1), as LLD 3.2 says. Frame i against i − 1: motion = mean Farneback optical-flow length (pyramid 0.5, 3 levels, window 15, 3 iterations, poly_n 5, σ 1.2), appearance = 1 − SSIM (scikit-image, data range 255); below 0.01 px and 1e-4 they count as 0 (Farneback finds ~3e-5 px between identical frames). "Normalised over the loop" = each divided by its loop total, so each is a share of the change; score = 0.5 × motion share + 0.5 × appearance share; frame 0 = 0; the scores add up to 1. The weights are equal, as the brief asks; on 10 CAMUS loops the two measures agree (Spearman 0.68 median) and the LLD score proposes the same anchors, so the 25% rule sees no difference | Dividing by the total keeps the proportions the 25% rule works on; min–max scaling would set the quietest frame to 0 | `echowave_inference/change.py` |
+| 32 | Anchor proposal endpoint | `GET /api/cine-loops/{id}/anchor-proposal` for the Manager and the task's people, in any status: it scores the frames each time (about 0.1 s), runs `AnchorProposal.Propose`, and returns the proposal with every frame's scores and each stretch's share. It saves nothing and writes no audit row (no state changes); the Annotator saves anchors with `PUT .../anchors`. E07 when the service cannot be reached | LLD 10.3 lists no endpoint for UC-13 | `AnchorSelectionService` |
 
 ## Not built yet (later phases)
 
-- Auto-save of drawings, the anchor proposal endpoint (M7; the rule exists in the domain), and SAM 2 / MedSAM2 with
-  forward and backward agreement A.
+- Auto-save of drawings, and SAM 2 / MedSAM2 with forward and backward agreement A.
 - Users changing their own password, and reassigning a suspended person's tasks.
 - ROI-box saving, and so the submission and export of ROI-box tasks (submitting one is refused with E02).
 
@@ -68,3 +69,20 @@ propagated frames from MP4 / NIfTI: LV cavity 0.934 / 0.934, myocardium 0.878 / 
 largest change on one frame is 0.062 (left atrium). Video input is therefore safe for evaluation; the remaining errors
 are the U-Net's (worst loop: patient0463 2CH, a left-atrium mask spilling below the atrium). Every frame is still
 flagged at R < 0.80, as in the calibration finding above.
+
+## Finding: on CAMUS the anchor proposal is close to evenly spaced anchors (2026-11-18)
+
+`backend/scripts/check_anchor_proposal.py` asked the API for the anchor proposal of 10 test loops (patients 451–455,
+both views; 13 to 23 frames).
+- **Scores:** every change score matched the script's own recomputation to within 1e-6, and every proposal followed
+  the rule.
+- **Anchors:** each loop got 2 to 4 anchors and reached the 20% cap; a loop under 15 frames allows no extra anchor.
+- **Even change:** CAMUS half sequences change almost evenly from ED to ES. The largest frame score is 1.13–1.67 × the
+  mean (coefficient of variation 0.08–0.20), so each extra anchor falls where half of a stretch's change has built up,
+  near its middle.
+- **LV area:** every extra anchor next to the middle of the loop sits on the frame where the LV cavity area is halfway
+  from ED to ES. That frame is also the loop's middle in all 10 loops, so this says little on its own.
+- **Score choice:** LLD 3.2's mean absolute difference proposes the same anchors in all 10 loops, so the choice of
+  score (decision 31) does not change the proposal on CAMUS.
+- **Where it may matter:** full cycles, uneven loops or non-CAMUS data could show a difference. The results are in
+  `outputs/anchor_check/` (private: CAMUS data).

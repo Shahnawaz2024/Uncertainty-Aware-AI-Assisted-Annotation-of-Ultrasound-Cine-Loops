@@ -110,6 +110,7 @@ python -m pytest                                                # all tests; CAM
 | `GET /v1/health` | | `model_id`, `model_version` (SHA-256 prefix of the model file), `device`, `ready`, `busy` |
 | `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A, null for the U-Net) |
 | `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, or a video `.mp4` / `.mpg` / `.mpeg` / `.avi`; 2 to 300 frames) | `frame_count`, `width`, `height`, `frame_rate` (fps a video states; null for NIfTI), `frames[]` (base64 8-bit PNG) |
+| `POST /v1/change-scores` | multipart: `frames` (every frame of the loop in order, 8-bit PNG, 2 to 300) | per frame: `index`, `motion` (mean Farneback flow, px at 128 x 128), `appearance` (1 − SSIM), `score` (equal-weight mean of the two as shares of the loop; adds up to 1); `size`, `weights` |
 
 - Every request needs the `X-Service-Key` header. `X-Request-Id` is logged with model, device and time, and echoed back.
 - Errors are `{code, message, details}`: 401 `unauthorized`, 409 `model_mismatch`, 422 `invalid_request`, 500 `internal_error`.
@@ -188,7 +189,7 @@ dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, htt
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
-dotnet test backend/EchoWave.sln                                      # 156 tests; database tests skip without PostgreSQL
+dotnet test backend/EchoWave.sln                                      # 159 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
@@ -205,6 +206,7 @@ In Development the API applies the migrations and creates the accounts `manager`
 | `POST /tasks`, `GET /tasks` | Manager; everyone | Create a task with its loops; list my tasks |
 | `GET /cine-loops/{id}` | assigned | The loop (size, frame count, frame rate) and its anchors |
 | `POST /cine-loops/{id}/open` | Annotator | Not started → In progress; reopens a returned set (Returned for correction → In progress) |
+| `GET /cine-loops/{id}/anchor-proposal` | assigned | Each frame's change score and the proposed anchors (saves nothing) |
 | `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set (the first and last frames always) |
 | `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator, Reviewer | Save a mask (PNG body) as a new revision; the reviewer's save under review is a correction |
 | `POST /cine-loops/{id}/propagation-jobs` | Annotator | Run propagation: 202 with the job |
@@ -265,6 +267,30 @@ Real-data check (2026-11-18, `run_camus_loop.py --review`, patient0451 4CH, LV c
   unchanged.
 - **Approval and export:** the rest were accepted and v2 was approved. The export is 65 KB, with 23 masks, a 23-frame
   manifest and 26 review-log rows. The exported masks have a mean Dice of 0.944. All checks passed.
+
+### Anchor proposal (Milestone M7, FR-KF-01 to 05)
+How it works:
+- **Change scores:** the inference service scores each frame against the previous one. It shrinks every frame to
+  128 x 128 and blurs it (LLD 3.2), then measures two things: motion (the mean Farneback optical flow) and appearance
+  (1 − SSIM).
+- **Combining them:** each measure becomes a share of its total over the loop, and the two shares are averaged with
+  equal weight. The scores add up to 1.
+- **The rule (LLD 3.2):** the API proposes the first and last frames. Then any stretch holding more than 25% of the
+  change gets an extra anchor where half of its change has built up, up to 20% of the frames.
+- **Nothing is saved:** the Annotator keeps or changes the proposal with `PUT .../anchors`.
+
+To check it on CAMUS:
+```bash
+python backend/scripts/check_anchor_proposal.py     # 10 loops (patients 451-455, both views) -> outputs/anchor_check
+```
+
+Result (2026-11-18):
+- **Scores:** every change score matched the script's own recomputation to within 1e-6.
+- **Anchors:** every loop got 2 to 4 anchors and reached the 20% cap. The LLD's mean-absolute-difference score
+  proposed the same anchors in all 10 loops.
+- **Why:** CAMUS half sequences change almost evenly from ED to ES (the largest frame score is at most 1.67 × the
+  mean), so the proposal is close to evenly spaced anchors.
+- **Speed:** a proposal takes about 0.1 s through the API.
 
 ### Accounts (Milestone M6, FR-UT-01)
 - The Manager creates accounts. A username is 3 to 64 lower-case letters, digits, dots, dashes or underscores, and a

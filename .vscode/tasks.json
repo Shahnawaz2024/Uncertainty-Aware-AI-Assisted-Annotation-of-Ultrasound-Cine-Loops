@@ -76,6 +76,14 @@
             "problemMatcher": []
         },
         {
+            "label": "Check: anchor proposal on CAMUS loops",
+            "detail": "Anchor proposal of 10 CAMUS loops through the API, checked against a reference; outputs/anchor_check (needs Start everything)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["backend/scripts/check_anchor_proposal.py"],
+            "problemMatcher": []
+        },
+        {
             "label": "Video: make CAMUS videos",
             "detail": "MP4 (mp4v and H.264) of the 50 test patients, both views, at their original frame rate; outputs/videos",
             "type": "shell",
