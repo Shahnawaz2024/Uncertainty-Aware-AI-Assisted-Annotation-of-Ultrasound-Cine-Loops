@@ -64,6 +64,18 @@
             "problemMatcher": []
         },
         {
+            "label": "Check: CAMUS loop through review and export",
+            "detail": "As above, then submit, correct, reject and re-propagate, accept, approve, export and check the ZIP (needs Start everything)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": [
+                "backend/scripts/run_camus_loop.py",
+                "--patient", "${input:patient}", "--view", "${input:view}", "--structure", "${input:structure}",
+                "--review", "--report", "outputs/review"
+            ],
+            "problemMatcher": []
+        },
+        {
             "label": "Video: make CAMUS videos",
             "detail": "MP4 (mp4v and H.264) of the 50 test patients, both views, at their original frame rate; outputs/videos",
             "type": "shell",
