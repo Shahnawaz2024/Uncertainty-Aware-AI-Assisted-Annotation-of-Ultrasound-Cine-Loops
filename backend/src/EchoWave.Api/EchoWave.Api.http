@@ -104,9 +104,12 @@ Content-Type: image/png
 < ./path/to/frame-000-mask.png
 
 ### Run propagation: 202 with the job (Annotator)
+# Idempotency-Key (optional; job start, submission, approval, export, decisions, returns): sending the same request
+# again with the same key returns the first response with "Idempotent-Replayed: true" and runs nothing twice.
 # @name job
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/propagation-jobs
 Authorization: Bearer {{annotator.response.body.token}}
+Idempotency-Key: propagate-{{loop.response.body.id}}-1
 
 ### Job status; repeat until it is Succeeded
 GET {{api}}/api/propagation-jobs/{{job.response.body.id}}
@@ -129,6 +132,7 @@ Authorization: Bearer {{annotator.response.body.token}}
 ### Submit: writes Submitted version v1; the loop becomes Under review (Annotator)
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/submissions
 Authorization: Bearer {{annotator.response.body.token}}
+Idempotency-Key: submit-{{loop.response.body.id}}-1
 
 ### The review queue: pending frames lowest score first, progress "reviewed of toReview" (Expert Reviewer)
 # @name queue
@@ -221,3 +225,35 @@ Content-Type: application/json
 ### The ZIP: manifest.json, masks/{loop}/{frame}.png, review_log.csv
 GET {{api}}/api/export-jobs/{{export.response.body.id}}/file
 Authorization: Bearer {{manager.response.body.token}}
+
+### --- Accounts (Milestone M6; Manager) ------------------------------------------------------------
+
+### Create an account with its role and first password (10 to 128 characters)
+# @name newUser
+POST {{api}}/api/users
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "username": "annotator2", "displayName": "Second Annotator", "role": "Annotator", "password": "change-me-0123" }
+
+### Change the role (only while the account holds no unfinished task) or the display name
+PATCH {{api}}/api/users/{{newUser.response.body.id}}
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "role": "ExpertReviewer" }
+
+### Suspend: no sign-in, tokens refused (E01); the reply lists the account's unfinished tasks
+POST {{api}}/api/users/{{newUser.response.body.id}}/suspend
+Authorization: Bearer {{manager.response.body.token}}
+
+### Reactivate
+POST {{api}}/api/users/{{newUser.response.body.id}}/reactivate
+Authorization: Bearer {{manager.response.body.token}}
+
+### Set a new password
+PUT {{api}}/api/users/{{newUser.response.body.id}}/password
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "password": "another-one-4567" }

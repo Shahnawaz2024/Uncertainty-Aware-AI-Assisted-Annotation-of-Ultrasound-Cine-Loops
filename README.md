@@ -188,7 +188,7 @@ dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, htt
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
-dotnet test backend/EchoWave.sln                                      # 144 tests; database tests skip without PostgreSQL
+dotnet test backend/EchoWave.sln                                      # 156 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
@@ -197,7 +197,9 @@ In Development the API applies the migrations and creates the accounts `manager`
 | Method and path | Who | Purpose |
 |---|---|---|
 | `POST /auth/login` | anyone | Sign in; returns the token |
-| `GET /users` | Manager | Accounts, to choose a task's people |
+| `GET /users`, `POST /users` | Manager | List accounts; create one with its role and first password |
+| `GET`, `PATCH /users/{id}` | Manager | One account; change its display name or role |
+| `POST /users/{id}/suspend`, `.../reactivate`, `PUT .../password` | Manager | Suspend (no sign-in, tokens refused), reactivate, set a new password |
 | `POST /datasets`, `GET /datasets` | Manager | Create and list datasets |
 | `POST /datasets/{id}/cine-loops` | Manager | Upload one loop: a NIfTI or video file (`.mp4`, `.mpg`, `.mpeg`, `.avi`; decoded by the inference service, which also gives a video's frame rate) or PNG/JPEG frames |
 | `POST /tasks`, `GET /tasks` | Manager; everyone | Create a task with its loops; list my tasks |
@@ -263,6 +265,37 @@ Real-data check (2026-11-18, `run_camus_loop.py --review`, patient0451 4CH, LV c
   unchanged.
 - **Approval and export:** the rest were accepted and v2 was approved. The export is 65 KB, with 23 masks, a 23-frame
   manifest and 26 review-log rows. The exported masks have a mean Dice of 0.944. All checks passed.
+
+### Accounts (Milestone M6, FR-UT-01)
+- The Manager creates accounts. A username is 3 to 64 lower-case letters, digits, dots, dashes or underscores, and a
+  password is 10 to 128 characters. Passwords are stored only as hashes.
+- The Manager can change an account's display name and role. The role changes only while the account holds no
+  unfinished task, so a task never ends up with the wrong kind of person. A token issued before a role change is
+  refused (E01 "Your role has changed. Sign in again.").
+- A suspended account cannot sign in, and its tokens are refused at the next request (E01). The suspend reply lists
+  the account's unfinished tasks.
+- There is always at least one active Manager, and a Manager cannot suspend their own account.
+
+### Retries: `Idempotency-Key` (LLD 11.2)
+The header is optional. It works on propagation start, submission, approval, export, frame decisions (a reject starts
+a job) and returns.
+- **Same user, key and request:** the first response comes back with `Idempotent-Replayed: true`, and the action runs
+  once.
+- **Same key, different request:** 409. "Same request" means the same method, path, query, media type and body. A
+  multipart form's random boundary is ignored, so a retried correction counts as the same request.
+- **A key whose first request is still running:** 409.
+
+Only successful responses are kept, for 24 hours. A failed request changed nothing, so the same key can be sent
+again.
+
+### Continuous integration
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request. It has two jobs:
+- **.NET:** `dotnet test` against a `postgres:16` service container. `ECHOWAVE_REQUIRE_TEST_DB=1` makes the database
+  and API tests fail instead of skipping when the database is missing; locally they still skip.
+- **Python:** Python 3.14 with CPU-only PyTorch runs `pytest` (tests that need the CAMUS data or the model skip
+  themselves) and `pyright`.
+
+`tests/test_ci_workflow.py` checks that the workflow keeps doing this.
 
 ## Team rules
 - Never commit directly to `main`; create a branch for each task and open a Pull Request into `main`.
