@@ -216,6 +216,7 @@ public sealed class CineLoopsController(
     /// <summary>Run propagation (Annotator): 202 with the job; it runs in the background. 409 for E05 or E06, 503 for E07.</summary>
     [HttpPost("{id:guid}/propagation-jobs")]
     [Authorize(Roles = "Annotator")]
+    [Idempotent]
     public async Task<ActionResult<JobView>> StartPropagation(Guid id, CancellationToken ct)
     {
         var job = await jobs.StartAsync(await ActorAsync(ct), id, ct);

@@ -24,6 +24,7 @@ public sealed class CineLoopReviewController(
     /// <summary>Submit the complete set (Annotator): writes Submitted version vN; the loop becomes Under review. 409 for E05, E06, E08 or E09.</summary>
     [HttpPost("{id:guid}/submissions")]
     [Authorize(Roles = "Annotator")]
+    [Idempotent]
     public async Task<ActionResult<VersionView>> Submit(Guid id, CancellationToken ct)
     {
         var version = await submissions.SubmitAsync(await ActorAsync(ct), id, ct);
@@ -42,6 +43,7 @@ public sealed class CineLoopReviewController(
     [HttpPost("{id:guid}/frames/{frame:int}/decision")]
     [Authorize(Roles = "ExpertReviewer")]
     [Consumes("application/json")]
+    [Idempotent]
     public async Task<IActionResult> Decide(Guid id, int frame, DecisionRequest request, CancellationToken ct) =>
         await DecideAsync(id, frame, request.Decision, null, ct);
 
@@ -49,6 +51,7 @@ public sealed class CineLoopReviewController(
     [HttpPost("{id:guid}/frames/{frame:int}/decision")]
     [Authorize(Roles = "ExpertReviewer")]
     [Consumes("multipart/form-data")]
+    [Idempotent]
     [RequestSizeLimit(Limits.MaskBytes)]
     public async Task<IActionResult> DecideWithMask(Guid id, int frame, [FromForm] string decision, IFormFile? mask, CancellationToken ct)
     {
@@ -66,6 +69,7 @@ public sealed class CineLoopReviewController(
     /// <summary>Return the set to the Annotator with a reason of 10 to 1000 characters (Expert Reviewer). No version is written.</summary>
     [HttpPost("{id:guid}/returns")]
     [Authorize(Roles = "ExpertReviewer")]
+    [Idempotent]
     public async Task<ActionResult<ReturnView>> Return(Guid id, ReturnRequest request, CancellationToken ct)
     {
         var loopReturn = await review.ReturnAsync(await ActorAsync(ct), id, request.Reason, ct);
@@ -78,6 +82,7 @@ public sealed class CineLoopReviewController(
     /// <summary>Approve (Expert Reviewer): writes Approved version vN+1 and locks the loop. 409 E10 lists the failing checks.</summary>
     [HttpPost("{id:guid}/approval")]
     [Authorize(Roles = "ExpertReviewer")]
+    [Idempotent]
     public async Task<ActionResult<VersionView>> Approve(Guid id, CancellationToken ct)
     {
         var version = await approval.ApproveAsync(await ActorAsync(ct), id, ct);
@@ -132,6 +137,7 @@ public sealed class ExportJobsController(AccountService accounts, ExportService 
 {
     /// <summary>Package approved loops: loopIds, or a taskId, or a datasetId. 201 with the finished job; 409 E10 for an unapproved loop.</summary>
     [HttpPost]
+    [Idempotent]
     public async Task<ActionResult<ExportJobView>> Create(ExportRequest request, CancellationToken ct)
     {
         var job = await exports.CreateAsync(await ActorAsync(ct), request, ct);

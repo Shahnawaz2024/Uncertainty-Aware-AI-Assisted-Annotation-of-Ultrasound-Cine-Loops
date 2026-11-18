@@ -403,99 +403,6 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         await AssertErrorAsync(await s.Manager.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { Guid.NewGuid() } }), HttpStatusCode.NotFound, "NotFound");
     }
 
-    // --- Setup -----------------------------------------------------------------------------------------------------
-
-    private sealed record LoopSetup(HttpClient Manager, HttpClient Annotator, HttpClient Reviewer, Guid DatasetId, Guid TaskId, Guid LoopId) : IDisposable
-    {
-        public void Dispose()
-        {
-            Manager.Dispose();
-            Annotator.Dispose();
-            Reviewer.Dispose();
-        }
-    }
-
-    /// <summary>An uploaded PNG loop (32 x 24) in an LV-cavity task, opened, anchors drawn, and propagated once.</summary>
-    private async Task<LoopSetup> PropagatedLoopAsync(int frameCount, int[] anchors, IReadOnlyDictionary<int, double>? uncertainty = null)
-    {
-        foreach (var (frame, value) in uncertainty ?? new Dictionary<int, double>())
-        {
-            Factory.Model.UncertaintyByFrame[frame] = value;
-        }
-
-        var people = await PeopleAsync();
-        var manager = await SignInAsync(people.Manager);
-        var annotator = await SignInAsync(people.Annotator);
-        var reviewer = await SignInAsync(people.Reviewer);
-        var dataset = await ReadAsync(await manager.PostAsJsonAsync("/api/datasets", new { name = $"Review {Guid.NewGuid():N}" }), HttpStatusCode.Created);
-        var datasetId = dataset.GetProperty("id").GetGuid();
-        var loop = await ReadAsync(await manager.PostAsync($"/api/datasets/{datasetId}/cine-loops", PngSequence(frameCount)), HttpStatusCode.Created);
-        var loopId = loop.GetProperty("id").GetGuid();
-        var users = await ReadAsync(await manager.GetAsync("/api/users"), HttpStatusCode.OK);
-        Guid IdOf(string username) => users.EnumerateArray().Single(u => u.GetProperty("username").GetString() == username).GetProperty("id").GetGuid();
-        var task = await ReadAsync(await manager.PostAsJsonAsync("/api/tasks", new
-        {
-            datasetId,
-            name = "LV cavity",
-            targetStructure = "LVCavity",
-            annotationType = "Mask",
-            annotatorId = IdOf(people.Annotator),
-            reviewerId = IdOf(people.Reviewer),
-            loopIds = new[] { loopId },
-        }), HttpStatusCode.Created);
-
-        await ReadAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/open", null), HttpStatusCode.OK);
-        await ReadAsync(await annotator.PutAsJsonAsync($"/api/cine-loops/{loopId}/anchors", new { anchors }), HttpStatusCode.OK);
-        foreach (var anchor in anchors)
-        {
-            await ReadAsync(await PutMaskAsync(annotator, loopId, anchor, Images.Mask(32, 24)), HttpStatusCode.OK);
-        }
-
-        var setup = new LoopSetup(manager, annotator, reviewer, datasetId, task.GetProperty("id").GetGuid(), loopId);
-        await PropagateAsync(setup);
-        return setup;
-    }
-
-    private async Task<LoopSetup> SubmittedLoopAsync(int frameCount, int[] anchors, IReadOnlyDictionary<int, double>? uncertainty = null)
-    {
-        var setup = await PropagatedLoopAsync(frameCount, anchors, uncertainty);
-        await ReadAsync(await setup.Annotator.PostAsync($"/api/cine-loops/{setup.LoopId}/submissions", null), HttpStatusCode.Created);
-        return setup;
-    }
-
-    private async Task PropagateAsync(LoopSetup s)
-    {
-        var job = await ReadAsync(await s.Annotator.PostAsync($"/api/cine-loops/{s.LoopId}/propagation-jobs", null), HttpStatusCode.Accepted);
-        Assert.Equal("Succeeded", (await RunJobAsync(s.Annotator, job.GetProperty("id").GetGuid())).GetProperty("status").GetString());
-    }
-
-    private async Task AcceptPendingAsync(LoopSetup s)
-    {
-        foreach (var frame in Pending(await QueueAsync(s.Reviewer, s.LoopId)))
-        {
-            await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, frame, "accept"), HttpStatusCode.OK);
-        }
-    }
-
-    /// <summary>An Expert Reviewer who is not on the task.</summary>
-    private async Task<HttpClient> OutsiderAsync() => await SignInAsync((await PeopleAsync()).Reviewer);
-
-    // --- Requests and replies --------------------------------------------------------------------------------------
-
-    private static async Task<JsonElement> QueueAsync(HttpClient client, Guid loopId) =>
-        await ReadAsync(await client.GetAsync($"/api/cine-loops/{loopId}/review-queue"), HttpStatusCode.OK);
-
-    private static Task<HttpResponseMessage> DecideAsync(HttpClient client, Guid loopId, int frame, string decision) =>
-        client.PostAsJsonAsync($"/api/cine-loops/{loopId}/frames/{frame}/decision", new { decision });
-
-    private static Task<HttpResponseMessage> CorrectAsync(HttpClient client, Guid loopId, int frame, byte[] png)
-    {
-        var mask = new ByteArrayContent(png);
-        mask.Headers.ContentType = new MediaTypeHeaderValue("image/png");
-        var form = new MultipartFormDataContent { { new StringContent("correct"), "decision" }, { mask, "mask", "mask.png" } };
-        return client.PostAsync($"/api/cine-loops/{loopId}/frames/{frame}/decision", form);
-    }
-
     private static async Task<JsonElement> RecordAsync(LoopSetup s, int frame) =>
         await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/frames/{frame}/revisions"), HttpStatusCode.OK);
 
@@ -519,8 +426,6 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         return await response.Content.ReadAsByteArrayAsync();
     }
 
-    private static List<int> Pending(JsonElement queue) => queue.GetProperty("pending").EnumerateArray().Select(f => f.GetProperty("index").GetInt32()).ToList();
-
     private static JsonElement Frame(JsonElement queue, int index) => queue.GetProperty("frames").EnumerateArray().Single(f => f.GetProperty("index").GetInt32() == index);
 
     private static byte[] Entry(ZipArchive zip, string name)
@@ -529,18 +434,6 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
         return buffer.ToArray();
-    }
-
-    /// <summary>A correction that differs from the fake model's rectangle: the left half of the frame.</summary>
-    private static byte[] LeftHalfMask()
-    {
-        var pixels = new byte[32 * 24];
-        for (var i = 0; i < pixels.Length; i++)
-        {
-            pixels[i] = i % 32 < 16 ? (byte)255 : (byte)0;
-        }
-
-        return Images.Codec.EncodePng(new GrayImage(32, 24, pixels));
     }
 
     private static byte[] Pixels(byte[] png) => Images.Codec.TryDecodeGray(png)!.Pixels;

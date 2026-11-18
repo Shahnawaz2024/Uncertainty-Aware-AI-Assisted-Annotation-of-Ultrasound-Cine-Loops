@@ -67,6 +67,7 @@ var app = builder.Build();
 app.UseExceptionHandler();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<IdempotencyMiddleware>(); // after sign-in, so keys belong to a user (LLD 11.2)
 app.MapControllers();
 
 if (app.Environment.IsDevelopment())
