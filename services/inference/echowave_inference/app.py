@@ -3,9 +3,10 @@
 GET /v1/health      model, version, device, ready
 POST /v1/propagate  an interval's frames and trusted masks in; a mask, U and A per frame out
 POST /v1/decode     a NIfTI or video (MP4, MPEG, AVI) cine loop in; its frames as PNG and its frame rate out
+POST /v1/change-scores  a loop's frames in; each frame's motion, appearance change and change score out (brief M7)
 
-Every request needs the X-Service-Key header. X-Request-Id is logged and echoed back. Propagate and
-decode run one at a time; requests that arrive meanwhile wait their turn.
+Every request needs the X-Service-Key header. X-Request-Id is logged and echoed back. Propagate, decode and
+change-scores run one at a time; requests that arrive meanwhile wait their turn.
 """
 
 import asyncio
@@ -27,10 +28,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from echowave_inference import __version__
+from echowave_inference.change import SIZE, WEIGHTS, change_scores
 from echowave_inference.config import Settings
 from echowave_inference.engine import STRUCTURE_LABELS, Engine, UNetEngine
 from echowave_inference.errors import ServiceError, invalid
-from echowave_inference.images import check_mask, decode_nifti, decode_png, encode_frames, mask_png, size
+from echowave_inference.images import MAX_FRAMES, MIN_FRAMES, check_mask, decode_nifti, decode_png, encode_frames, mask_png, size
 from echowave_inference.video import decode_video, is_video
 
 log = logging.getLogger("echowave_inference")
@@ -102,6 +104,33 @@ class DecodeResponse(BaseModel):
 
 
 TrustedMasks = dict[int, tuple[bytes, NDArray[np.uint8]]]
+
+
+class FrameChange(BaseModel):
+    index: int
+    motion: float
+    appearance: float
+    score: float
+
+
+class ChangeScoresResponse(BaseModel):
+    request_id: str
+    frame_count: int
+    size: int
+    weights: dict[str, float]
+    seconds: float
+    frames: list[FrameChange]
+
+
+def decode_loop(frame_data: list[bytes]) -> list[NDArray[np.uint8]]:
+    """The frames of one loop, in order: 2 to 300 grayscale PNG files of one size."""
+    if not MIN_FRAMES <= len(frame_data) <= MAX_FRAMES:
+        raise invalid(f"A cine loop has {MIN_FRAMES} to {MAX_FRAMES} frames; {len(frame_data)} were sent.")
+    images = [decode_png(data, f"Frame {index}") for index, data in enumerate(frame_data)]
+    for index, image in enumerate(images):
+        if image.shape != images[0].shape:
+            raise invalid(f"Frame {index} is {size(image.shape)}, but frame 0 is {size(images[0].shape)}.")
+    return images
 
 
 def b64(data: bytes) -> str:
@@ -294,6 +323,28 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
         return DecodeResponse(
             request_id=request.state.request_id, frame_count=count, width=width, height=height, frame_rate=frame_rate,
             frames=[DecodedFrame(index=index, png=b64(png)) for index, png in enumerate(pngs)],
+        )
+
+    @app.post("/v1/change-scores")
+    async def change(
+        request: Request,
+        frames: Annotated[list[UploadFile], File(description="Every frame of the loop, in order: 8-bit grayscale PNG")],
+    ) -> ChangeScoresResponse:
+        frame_data = [await upload.read() for upload in frames]
+        images = await run_in_threadpool(decode_loop, frame_data)
+        async with request.app.state.lock:
+            started = time.perf_counter()
+            result = await run_in_threadpool(change_scores, images)
+            seconds = time.perf_counter() - started
+        log.info("change-scores request_id=%s frames=%d size=%s seconds=%.3f",
+                 request.state.request_id, len(images), size(images[0].shape), seconds)
+        return ChangeScoresResponse(
+            request_id=request.state.request_id, frame_count=len(images), size=SIZE, weights=WEIGHTS, seconds=round(seconds, 3),
+            frames=[
+                FrameChange(index=index, motion=float(result.motion[index]), appearance=float(result.appearance[index]),
+                            score=float(result.score[index]))
+                for index in range(len(images))
+            ],
         )
 
     return app
