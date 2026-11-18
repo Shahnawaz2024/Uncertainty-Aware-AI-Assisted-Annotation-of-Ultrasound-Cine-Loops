@@ -147,6 +147,9 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
 
     public double Uncertainty { get; set; } = 0.30;
 
+    /// <summary>U for single frames; the others get <see cref="Uncertainty"/>.</summary>
+    public Dictionary<int, double> UncertaintyByFrame { get; } = [];
+
     public ISet<int> EmptyFrames { get; } = new HashSet<int>();
 
     /// <summary>The 1-based call that fails with "Propagation service not available.", or 0 for none.</summary>
@@ -177,12 +180,28 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
         var trusted = request.Trusted.Select(mask => mask.FrameIndex).ToHashSet();
         var frames = Enumerable.Range(request.Start, request.End - request.Start + 1).Select(index => trusted.Contains(index)
             ? new PropagatedFrame(index, true, [], 0, null, null)
-            : new PropagatedFrame(index, false, Images.Mask(width, height, EmptyFrames.Contains(index)), 1, Uncertainty, null)).ToList();
+            : new PropagatedFrame(index, false, Images.Mask(width, height, EmptyFrames.Contains(index)), 1, UncertaintyByFrame.GetValueOrDefault(index, Uncertainty), null)).ToList();
         return new PropagationResult("camus-unet", "testmodel001", "cpu", FusionMethod.Independent, frames, TimeSpan.Zero);
     }
 
     public Task<PropagationServiceStatus> GetStatusAsync(CancellationToken ct) =>
         Task.FromResult(new PropagationServiceStatus("camus-unet", "testmodel001", "cpu", Ready, Busy: false));
+
+    /// <summary>Back to a ready service with U = 0.30 everywhere, so one test's settings do not leak into the next.</summary>
+    public void Reset()
+    {
+        lock (Requests)
+        {
+            Requests.Clear();
+        }
+
+        Uncertainty = 0.30;
+        UncertaintyByFrame.Clear();
+        EmptyFrames.Clear();
+        FailOnCall = 0;
+        Ready = true;
+        Hold = null;
+    }
 }
 
 /// <summary>A loop of 10 frames (32 x 24) in an LV-cavity task, opened, with anchors 0, 5 and 9 drawn by hand.</summary>

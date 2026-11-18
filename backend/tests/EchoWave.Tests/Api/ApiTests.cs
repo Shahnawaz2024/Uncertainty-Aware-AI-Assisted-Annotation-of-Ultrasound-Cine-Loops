@@ -75,16 +75,13 @@ public sealed class FakeLoopDecoder : ILoopDecoder
 
 /// <summary>The first API slice (LLD 7.3, brief M4) end to end, with the error cases of LLD 11.1 that apply to it.</summary>
 [Collection("database")]
-public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
+public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassFixture<ApiFactory>
 {
-    private const string Password = "test-password-123";
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-
     [DbFact]
     public async Task E01_a_wrong_password_is_refused_with_the_LLD_message()
     {
         var people = await PeopleAsync();
-        using var client = factory.CreateClient();
+        using var client = Factory.CreateClient();
 
         var response = await client.PostAsJsonAsync("/api/auth/login", new { username = people.Manager, password = "wrong" });
 
@@ -94,7 +91,7 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
     [DbFact]
     public async Task UT03_requests_without_a_token_are_refused()
     {
-        using var client = factory.CreateClient();
+        using var client = Factory.CreateClient();
 
         await AssertErrorAsync(await client.GetAsync("/api/tasks"), HttpStatusCode.Unauthorized, "E01", "Sign in to continue.");
     }
@@ -212,7 +209,7 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
         await AssertErrorAsync(await outsider.GetAsync($"/api/cine-loops/{loopId}/frames"), HttpStatusCode.Forbidden, "E02");
 
         // Every state change left an audit row.
-        using var scope = factory.Services.CreateScope();
+        using var scope = Factory.Services.CreateScope();
         var actions = await scope.ServiceProvider.GetRequiredService<AppDbContext>().AuditLog
             .Where(a => a.LoopId == loopId).Select(a => a.Action).ToListAsync();
         Assert.Superset(new HashSet<string> { "LoopUploaded", "LoopOpened", "AnchorsSaved", "MaskSaved", "PropagationStarted" }, actions.ToHashSet());
@@ -222,7 +219,7 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
     public async Task E07_propagation_waits_for_a_ready_model_service()
     {
         var (_, annotator, loopId) = await OpenedLoopWithAnchorMasksAsync();
-        factory.Model.Ready = false;
+        Factory.Model.Ready = false;
         try
         {
             await AssertErrorAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/propagation-jobs", null),
@@ -230,7 +227,7 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
         }
         finally
         {
-            factory.Model.Ready = true;
+            Factory.Model.Ready = true;
         }
     }
 
@@ -265,7 +262,7 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
                 (loop.GetProperty("name").GetString(), loop.GetProperty("frameCount").GetInt32(), loop.GetProperty("frameRate").GetDouble()));
 
             // The frame rate is stored on the cine loop, not only echoed.
-            await using var scope = factory.Services.CreateAsyncScope();
+            await using var scope = Factory.Services.CreateAsyncScope();
             var stored = await scope.ServiceProvider.GetRequiredService<AppDbContext>().CineLoops.SingleAsync(l => l.Id == loop.GetProperty("id").GetGuid());
             Assert.Equal(FakeLoopDecoder.VideoFrameRate, stored.FrameRate);
         }
@@ -305,84 +302,5 @@ public sealed class ApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
         }
 
         return (manager, annotator, loopId);
-    }
-
-    /// <summary>Three new accounts, one per role, with a known password.</summary>
-    private async Task<(string Manager, string Annotator, string Reviewer)> PeopleAsync()
-    {
-        var suffix = Guid.NewGuid().ToString("N")[..8];
-        using var scope = factory.Services.CreateScope();
-        var accounts = scope.ServiceProvider.GetRequiredService<AccountService>();
-        var people = ($"manager-{suffix}", $"annotator-{suffix}", $"reviewer-{suffix}");
-        await accounts.EnsureUserAsync(people.Item1, "Manager", Role.Manager, Password, CancellationToken.None);
-        await accounts.EnsureUserAsync(people.Item2, "Annotator", Role.Annotator, Password, CancellationToken.None);
-        await accounts.EnsureUserAsync(people.Item3, "Expert Reviewer", Role.ExpertReviewer, Password, CancellationToken.None);
-        return people;
-    }
-
-    private async Task<HttpClient> SignInAsync(string username)
-    {
-        var client = factory.CreateClient();
-        var login = await ReadAsync(await client.PostAsJsonAsync("/api/auth/login", new { username, password = Password }), HttpStatusCode.OK);
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.GetProperty("token").GetString());
-        return client;
-    }
-
-    private static Task<HttpResponseMessage> PutMaskAsync(HttpClient client, Guid loopId, int frame, byte[] png)
-    {
-        var content = new ByteArrayContent(png);
-        content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
-        return client.PutAsync($"/api/cine-loops/{loopId}/frames/{frame}/mask", content);
-    }
-
-    /// <summary>Runs queued jobs, oldest first, as the background worker would, until this one has finished.</summary>
-    private async Task<JsonElement> RunJobAsync(HttpClient client, Guid jobId)
-    {
-        for (var attempt = 0; attempt < 20; attempt++)
-        {
-            var job = await ReadAsync(await client.GetAsync($"/api/propagation-jobs/{jobId}"), HttpStatusCode.OK);
-            if (job.GetProperty("status").GetString() is not ("Queued" or "Running"))
-            {
-                return job;
-            }
-
-            using var scope = factory.Services.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<PropagationJobRunner>().RunNextJobAsync(CancellationToken.None);
-        }
-
-        throw new TimeoutException("The propagation job did not finish.");
-    }
-
-    private static MultipartFormDataContent PngSequence(int frames) =>
-        Files(Enumerable.Range(1, frames).Select(i => ($"frame_{i}.png", Images.Frame(32, 24, i))).ToArray());
-
-    private static MultipartFormDataContent Files(params (string Name, byte[] Content)[] files)
-    {
-        var form = new MultipartFormDataContent();
-        foreach (var (name, content) in files)
-        {
-            form.Add(new ByteArrayContent(content), "files", name);
-        }
-
-        return form;
-    }
-
-    private static async Task<JsonElement> ReadAsync(HttpResponseMessage response, HttpStatusCode expected)
-    {
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.True(response.StatusCode == expected, $"Expected {expected}, got {response.StatusCode}: {body}");
-        return string.IsNullOrEmpty(body) ? default : JsonSerializer.Deserialize<JsonElement>(body, Json);
-    }
-
-    private static async Task AssertErrorAsync(HttpResponseMessage response, HttpStatusCode status, string code, string? message = null)
-    {
-        var body = await ReadAsync(response, status);
-        Assert.Equal(code, body.GetProperty("code").GetString());
-        if (message is not null)
-        {
-            Assert.Equal(message, body.GetProperty("message").GetString());
-        }
-
-        Assert.Equal(JsonValueKind.Object, body.GetProperty("details").ValueKind);
     }
 }
