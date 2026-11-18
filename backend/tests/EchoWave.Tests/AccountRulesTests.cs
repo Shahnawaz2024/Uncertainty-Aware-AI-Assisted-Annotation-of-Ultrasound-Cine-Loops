@@ -22,6 +22,17 @@ public class AccountRulesTests
     }
 
     [Fact]
+    public void A_username_is_3_to_64_letters_digits_dots_dashes_or_underscores_in_lower_case()
+    {
+        Assert.Equal("dr.kim-2", AccountRules.NormalizeUsername("  Dr.Kim-2 "));
+        foreach (var bad in new[] { null, "ab", "has space", "ünïcode", new string('a', 65) })
+        {
+            Assert.Equal("A username has 3 to 64 letters, digits, dots, dashes or underscores.",
+                TestData.Fails(() => AccountRules.NormalizeUsername(bad)).Message);
+        }
+    }
+
+    [Fact]
     public void A_Manager_cannot_suspend_their_own_account_or_the_last_active_Manager()
     {
         var other = new User("manager2", "Second Manager", Role.Manager, "hash", TestData.Now);

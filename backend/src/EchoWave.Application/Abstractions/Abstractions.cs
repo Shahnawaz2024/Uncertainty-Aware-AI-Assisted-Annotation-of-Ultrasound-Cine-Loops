@@ -54,6 +54,12 @@ public interface IAppDbContext
     /// approval of one loop run one at a time and a version number is written once.
     /// </summary>
     Task LockLoopAsync(Guid loopId, CancellationToken ct);
+
+    /// <summary>
+    /// Locks the account and every active Manager until the transaction ends, so two Managers cannot suspend or
+    /// demote each other at the same moment and leave no active Manager.
+    /// </summary>
+    Task LockAccountsAsync(Guid userId, CancellationToken ct);
 }
 
 /// <summary>A file written to the artifact store, with its SHA-256.</summary>

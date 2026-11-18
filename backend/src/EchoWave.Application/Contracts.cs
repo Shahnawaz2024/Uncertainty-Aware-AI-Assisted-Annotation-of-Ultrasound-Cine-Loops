@@ -184,3 +184,13 @@ public sealed record ExportJobView(
     long? SizeBytes,
     string? Error,
     string? FileUrl);
+
+public sealed record CreateUserCommand(string Username, string DisplayName, Role Role, string Password);
+
+/// <summary>Only the fields that are set change; the username never does.</summary>
+public sealed record EditUserCommand(string? DisplayName, Role? Role);
+
+public sealed record TaskSummary(Guid Id, string Name, AnnotationTaskStatus Status);
+
+/// <summary>A suspended account, with the unfinished tasks that wait for it to be reactivated (or reassigned).</summary>
+public sealed record SuspensionView(UserView User, IReadOnlyList<TaskSummary> UnfinishedTasks);

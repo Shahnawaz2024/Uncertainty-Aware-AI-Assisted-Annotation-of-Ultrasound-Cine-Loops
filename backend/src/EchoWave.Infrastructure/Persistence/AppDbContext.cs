@@ -52,6 +52,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public Task LockLoopAsync(Guid loopId, CancellationToken ct) =>
         Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM cine_loops WHERE id = {loopId} FOR UPDATE", ct);
 
+    public Task LockAccountsAsync(Guid userId, CancellationToken ct) =>
+        Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM users WHERE id = {userId} OR (role = 'Manager' AND NOT is_suspended) ORDER BY id FOR UPDATE", ct);
+
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
         // The data dictionary stores enums as text (target_structure text, status text, ...).

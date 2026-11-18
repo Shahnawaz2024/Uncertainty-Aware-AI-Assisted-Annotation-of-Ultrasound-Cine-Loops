@@ -21,7 +21,7 @@ public abstract class ApiController(AccountService accounts) : ControllerBase
             throw new DomainException(ErrorCode.E01, ErrorKind.Unauthorized, "Sign in to continue.");
         }
 
-        return await accounts.GetActiveUserAsync(id, ct);
+        return await accounts.GetActiveUserAsync(id, ct, User.FindFirst("role")?.Value);
     }
 }
 
@@ -45,15 +45,54 @@ public sealed class AuthController(AccountService accounts, TokenService tokens)
     }
 }
 
+public sealed record CreateUserRequest(string Username, string DisplayName, Role Role, string Password);
+
+public sealed record EditUserRequest(string? DisplayName, Role? Role);
+
+public sealed record PasswordRequest(string? Password);
+
+/// <summary>Account management by the Manager (FR-UT-01, UC-03, screen 3).</summary>
 [Route("api/users")]
+[Authorize(Roles = "Manager")]
 public sealed class UsersController(AccountService accounts) : ApiController(accounts)
 {
     private readonly AccountService accountService = accounts;
 
-    /// <summary>All accounts, for choosing a task's Annotator and Expert Reviewer (Manager).</summary>
+    /// <summary>All accounts, for choosing a task's Annotator and Expert Reviewer.</summary>
     [HttpGet]
-    [Authorize(Roles = "Manager")]
     public async Task<IReadOnlyList<UserView>> List(CancellationToken ct) => await accountService.ListAsync(await ActorAsync(ct), ct);
+
+    /// <summary>Create an account with its role and first password (10 to 128 characters). 409 if the username is taken.</summary>
+    [HttpPost]
+    public async Task<ActionResult<UserView>> Create(CreateUserRequest request, CancellationToken ct)
+    {
+        var user = await accountService.CreateAsync(
+            await ActorAsync(ct), new CreateUserCommand(request.Username, request.DisplayName, request.Role, request.Password), ct);
+        return Created($"/api/users/{user.Id}", user);
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<UserView> Get(Guid id, CancellationToken ct) => await accountService.GetAsync(await ActorAsync(ct), id, ct);
+
+    /// <summary>Change the display name or the role (only while the account holds no unfinished task).</summary>
+    [HttpPatch("{id:guid}")]
+    public async Task<UserView> Edit(Guid id, EditUserRequest request, CancellationToken ct) =>
+        await accountService.EditAsync(await ActorAsync(ct), id, new EditUserCommand(request.DisplayName, request.Role), ct);
+
+    /// <summary>Suspend: the account can no longer sign in, and its tokens are refused (E01).</summary>
+    [HttpPost("{id:guid}/suspend")]
+    public async Task<SuspensionView> Suspend(Guid id, CancellationToken ct) => await accountService.SuspendAsync(await ActorAsync(ct), id, ct);
+
+    [HttpPost("{id:guid}/reactivate")]
+    public async Task<UserView> Reactivate(Guid id, CancellationToken ct) => await accountService.ReactivateAsync(await ActorAsync(ct), id, ct);
+
+    /// <summary>Set a new password for the account (10 to 128 characters).</summary>
+    [HttpPut("{id:guid}/password")]
+    public async Task<IActionResult> ResetPassword(Guid id, PasswordRequest request, CancellationToken ct)
+    {
+        await accountService.ResetPasswordAsync(await ActorAsync(ct), id, request.Password, ct);
+        return NoContent();
+    }
 }
 
 public sealed record CreateDatasetRequest(string Name, string? Description);

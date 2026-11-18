@@ -1,13 +1,27 @@
+using System.Text.RegularExpressions;
+
 namespace EchoWave.Domain.Entities;
 
 /// <summary>
 /// The Manager's account rules (FR-UT-01, UC-03): passwords of 10 to 128 characters, at least one active Manager at
 /// all times, no suspending one's own account, and no role change while the account still holds unfinished tasks.
 /// </summary>
-public static class AccountRules
+public static partial class AccountRules
 {
     public const int MinPasswordLength = 10;
     public const int MaxPasswordLength = 128;
+
+    /// <summary>3 to 64 lower-case letters, digits, dots, dashes or underscores (usernames are stored in lower case).</summary>
+    public static string NormalizeUsername(string? username)
+    {
+        var name = (username ?? "").Trim().ToLowerInvariant();
+        if (!UsernamePattern().IsMatch(name))
+        {
+            throw DomainException.Invalid("A username has 3 to 64 letters, digits, dots, dashes or underscores.");
+        }
+
+        return name;
+    }
 
     public static void EnsurePassword(string? password)
     {
@@ -60,4 +74,7 @@ public static class AccountRules
             throw new DomainException(ErrorCode.E02, ErrorKind.Conflict, $"At least one active Manager is needed, and {target.DisplayName} is the last one.");
         }
     }
+
+    [GeneratedRegex("^[a-z0-9._-]{3,64}$")]
+    private static partial Regex UsernamePattern();
 }
