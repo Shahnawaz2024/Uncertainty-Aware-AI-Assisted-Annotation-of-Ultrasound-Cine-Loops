@@ -64,7 +64,8 @@ def test_real_model_fills_in_a_camus_loop_between_its_ed_and_es_masks(real_clien
     for result in results[1:-1]:
         mask = decode_b64_png(result["mask_png"])
         assert set(np.unique(mask).tolist()) <= {0, 255}
-        assert result["agreement"] is None
+        # anchor tracking is the default (ECHOWAVE_TEMPORAL_PROPAGATION), so every frame between anchors has A
+        assert result["agreement"] is not None and 0.0 <= result["agreement"] <= 1.0
         assert result["uncertainty"] is None or 0.0 <= result["uncertainty"] <= 1.0
         scores.append(dice(mask == 255, reference[result["index"]] == label))
     assert np.mean(scores) >= 0.80, f"{structure}: mean Dice {np.mean(scores):.3f}"

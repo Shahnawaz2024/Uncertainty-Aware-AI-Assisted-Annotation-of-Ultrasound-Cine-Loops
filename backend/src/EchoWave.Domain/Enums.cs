@@ -78,11 +78,12 @@ public enum IntervalStatus
     Failed,
 }
 
-/// <summary>Each frame segmented on its own (the U-Net), or forward and backward runs fused by distance (SAM 2).</summary>
+/// <summary>How the generated frame mask combines image segmentation and directional tracks.</summary>
 public enum FusionMethod
 {
     Independent,
     DistanceWeighted,
+    BidirectionalOpticalFlow,
 }
 
 public enum VersionKind

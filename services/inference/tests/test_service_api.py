@@ -86,6 +86,27 @@ def test_trusted_frames_inside_the_interval_are_not_segmented(client: TestClient
     assert len(engine.labels) == 2
 
 
+def test_temporal_propagation_uses_both_anchors() -> None:
+    fixed_image = encode_png(frame(0))
+    left = disk_mask()
+    right = np.roll(left, 4, axis=1)
+    anchor_pngs = [encode_png(left), encode_png(right)]
+    expected_agreement = 2 * np.count_nonzero(left & right) / (np.count_nonzero(left) + np.count_nonzero(right))
+    app = create_app(Settings(service_key=KEY, temporal_propagation=True), lambda _: FakeEngine())
+    data, files = propagate_request(0, 2, frames=[fixed_image] * 3, masks=anchor_pngs)
+    with TestClient(app, headers=HEADERS) as temporal_client:
+        response = temporal_client.post("/v1/propagate", data=data, files=files)
+    assert response.status_code == 200, response.text
+    assert response.json()["method"] == "bidirectional-optical-flow-unet"
+    start, middle, end = response.json()["frames"]
+    assert base64.b64decode(start["mask_png"]) == anchor_pngs[0]
+    assert base64.b64decode(end["mask_png"]) == anchor_pngs[1]
+    assert middle["agreement"] == pytest.approx(expected_agreement)
+    output = decode_b64_png(middle["mask_png"])
+    assert np.all(output[(left & right) != 0] == 255)
+    assert np.all(output[(left | right) == 0] == 0)
+
+
 def test_other_model_is_refused(client: TestClient, engine: FakeEngine) -> None:
     data, files = propagate_request(0, 1, model_id="sam2")
     response = client.post("/v1/propagate", data=data, files=files)

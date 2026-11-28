@@ -29,6 +29,7 @@ class Settings:
     device: str = "auto"
     host: str = "127.0.0.1"
     port: int = 8000
+    temporal_propagation: bool = True
 
     def __post_init__(self) -> None:
         if not self.service_key or self.service_key == PLACEHOLDER_KEY:
@@ -58,6 +59,14 @@ class Settings:
         return cls(**kwargs)
 
 
+def parse_bool(value: str) -> bool:
+    if value.lower() in ("true", "1"):
+        return True
+    if value.lower() in ("false", "0"):
+        return False
+    raise ValueError("Expected true or false")
+
+
 _ENV_FIELDS: dict[str, tuple[str, Callable[[str], Any]]] = {
     "ECHOWAVE_SERVICE_KEY": ("service_key", str),
     "ECHOWAVE_MODEL_PATH": ("model_path", lambda value: Path(value).expanduser()),
@@ -67,6 +76,7 @@ _ENV_FIELDS: dict[str, tuple[str, Callable[[str], Any]]] = {
     "ECHOWAVE_DEVICE": ("device", str.lower),
     "ECHOWAVE_HOST": ("host", str),
     "ECHOWAVE_PORT": ("port", int),
+    "ECHOWAVE_TEMPORAL_PROPAGATION": ("temporal_propagation", parse_bool),
 }
 
 

@@ -47,7 +47,14 @@ def test_pad_to_even_adds_one_black_row_and_column_only_where_needed() -> None:
 def test_written_video_reads_back_in_order_at_its_frame_rate(tmp_path: Path, codec: str) -> None:
     frames = loop(12)
     path = tmp_path / "loop.mp4"
-    assert write_video(path, frames, fps=55.4, codec=codec) == (HEIGHT + 1, WIDTH + 1)
+    try:
+        size = write_video(path, frames, fps=55.4, codec=codec)
+    except RuntimeError as error:
+        if codec == "h264" and "cannot write h264" in str(error):
+            # The pip OpenCV build on Windows has no H.264 encoder (it needs a separate OpenH264 library).
+            pytest.skip(f"this platform's OpenCV cannot write H.264: {error}")
+        raise
+    assert size == (HEIGHT + 1, WIDTH + 1)
     assert not list(tmp_path.glob(".*partial*")), "the temporary file is renamed, not left behind"
     decoded, fps = read_video(path, "loop.mp4")
     assert decoded.shape == (12, HEIGHT + 1, WIDTH + 1)

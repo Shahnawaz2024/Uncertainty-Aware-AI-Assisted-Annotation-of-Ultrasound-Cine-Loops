@@ -77,14 +77,21 @@ def to_uint8(volume: np.ndarray) -> NDArray[np.uint8]:
 def decode_nifti(data: bytes, filename: str) -> NDArray[np.uint8]:
     """Frames (T, H, W) from a NIfTI cine loop (.nii or .nii.gz), upright as in training."""
     suffix = ".nii.gz" if data.startswith(GZIP_MAGIC) else ".nii"
+    volume: np.ndarray | None = None
+    reason = ""
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / f"upload{suffix}"
         path.write_bytes(data)
         try:
-            volume = camus.read_nifti(path)
+            # A copy, so nibabel's memory map of an uncompressed .nii is closed before the folder is removed
+            # (Windows cannot delete a file that is still open).
+            volume = np.array(camus.read_nifti(path))
         except Exception as error:  # nibabel raises several types for damaged or foreign files
-            reason = str(error).replace(str(path), filename)  # name the upload, not this service's temp file
-            raise invalid(f"{filename} could not be decoded as NIfTI.", reason=reason) from error
+            # name the upload, not this service's temp file; keep only the text, so no reference to the open file
+            # outlives this block
+            reason = str(error).replace(str(path), filename).replace(path.as_posix(), filename)
+    if volume is None:
+        raise invalid(f"{filename} could not be decoded as NIfTI.", reason=reason)
     if volume.ndim == 2:
         raise invalid(f"{filename} has only one frame; a cine loop needs at least {MIN_FRAMES}.")
     if volume.ndim != 3:

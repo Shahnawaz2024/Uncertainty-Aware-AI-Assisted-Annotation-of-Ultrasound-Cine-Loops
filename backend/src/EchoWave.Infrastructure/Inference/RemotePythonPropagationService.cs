@@ -75,7 +75,12 @@ public sealed class RemotePythonPropagationService(
             body.ModelId,
             body.ModelVersion,
             body.Device,
-            body.Method == "distance_weighted" ? FusionMethod.DistanceWeighted : FusionMethod.Independent,
+            body.Method switch
+            {
+                "distance_weighted" => FusionMethod.DistanceWeighted,
+                "bidirectional-optical-flow-unet" => FusionMethod.BidirectionalOpticalFlow,
+                _ => FusionMethod.Independent,
+            },
             body.Frames.Select(f => new PropagatedFrame(f.Index, f.Trusted, Convert.FromBase64String(f.MaskPng), f.Area, f.Uncertainty, f.Agreement)).ToList(),
             watch.Elapsed);
     }

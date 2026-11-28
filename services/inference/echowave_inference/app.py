@@ -30,9 +30,11 @@ from starlette.concurrency import run_in_threadpool
 from echowave_inference import __version__
 from echowave_inference.change import SIZE, WEIGHTS, change_scores
 from echowave_inference.config import Settings
-from echowave_inference.engine import STRUCTURE_LABELS, Engine, UNetEngine
+from echowave_inference.engine import STRUCTURE_LABELS, UNET_CLASSES, Engine, UNetEngine
 from echowave_inference.errors import ServiceError, invalid
 from echowave_inference.images import MAX_FRAMES, MIN_FRAMES, check_mask, decode_nifti, decode_png, encode_frames, mask_png, size
+from echowave_inference.quality import contour_uncertainty
+from echowave_inference.temporal import bidirectional_masks, fuse_masks
 from echowave_inference.video import decode_video, is_video
 
 log = logging.getLogger("echowave_inference")
@@ -61,7 +63,7 @@ class FrameResult(BaseModel):
     mask_png: str  # base64 PNG: 0 background, 255 structure
     area: int  # structure pixels in the mask
     uncertainty: float | None  # U in [0, 1]; None for trusted frames and empty masks
-    agreement: float | None  # A; None for the U-Net, which runs no forward and backward passes
+    agreement: float | None  # Dice overlap of the directional masks, when enabled
 
 
 class PropagateResponse(BaseModel):
@@ -188,10 +190,12 @@ def decode_interval(
 
 
 def segment_interval(
-    engine: Engine, params: PropagateParams, images: list[NDArray[np.uint8]], trusted: TrustedMasks
+    engine: Engine, params: PropagateParams, images: list[NDArray[np.uint8]], trusted: TrustedMasks,
+    temporal: bool = False,
 ) -> list[FrameResult]:
     """Trusted frames come back unchanged; every other frame is segmented and scored."""
     label = STRUCTURE_LABELS[params.target_structure]
+    tracks = bidirectional_masks(images, {index - params.start: mask for index, (_, mask) in trusted.items()}) if temporal else {}
     results = []
     for offset, image in enumerate(images):
         index = params.start + offset
@@ -205,10 +209,14 @@ def segment_interval(
         segmentation = engine.segment(image, label)
         if segmentation.mask.shape != image.shape:
             raise RuntimeError(f"the model returned a {size(segmentation.mask.shape)} mask for a {size(image.shape)} frame")
-        results.append(
-            FrameResult(index=index, trusted=False, mask_png=b64(mask_png(segmentation.mask)),
-                        area=int(np.count_nonzero(segmentation.mask)), uncertainty=segmentation.uncertainty, agreement=None)
-        )
+        mask, uncertainty, agreement = segmentation.mask, segmentation.uncertainty, None
+        if offset in tracks:
+            forward, backward = tracks[offset]
+            mask, agreement = fuse_masks(forward, backward, mask)
+            if segmentation.entropy is not None:
+                uncertainty = contour_uncertainty(segmentation.entropy, mask, UNET_CLASSES)
+        results.append(FrameResult(index=index, trusted=False, mask_png=b64(mask_png(mask)),
+                                   area=int(np.count_nonzero(mask)), uncertainty=uncertainty, agreement=agreement))
     return results
 
 
@@ -289,7 +297,7 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
         images, trusted = await run_in_threadpool(decode_interval, parsed, frame_data, mask_data)
         async with request.app.state.lock:
             started = time.perf_counter()
-            results = await run_in_threadpool(segment_interval, engine, parsed, images, trusted)
+            results = await run_in_threadpool(segment_interval, engine, parsed, images, trusted, settings.temporal_propagation)
             seconds = time.perf_counter() - started
         log.info(
             "propagate request_id=%s model=%s version=%s device=%s structure=%s interval=%d-%d frames=%d seconds=%.3f",
@@ -298,7 +306,8 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
         )
         return PropagateResponse(
             request_id=request.state.request_id, model_id=engine.model_id, model_version=engine.model_version,
-            device=engine.device, method=engine.method, target_structure=parsed.target_structure,
+            device=engine.device, method="bidirectional-optical-flow-unet" if settings.temporal_propagation else engine.method,
+            target_structure=parsed.target_structure,
             start=parsed.start, end=parsed.end, seconds=round(seconds, 3), frames=results,
         )
 

@@ -24,6 +24,7 @@ UNET_CLASSES = 4  # K in H / log K: background plus the three structures
 class Segmentation:
     mask: NDArray[np.bool_]  # frame-sized
     uncertainty: float | None  # U in [0, 1]; None when the mask is empty
+    entropy: np.ndarray | None = None
 
 
 class Engine(Protocol):
@@ -88,4 +89,5 @@ class UNetEngine:
         if entropy is None:
             raise RuntimeError("predict returned no entropy map for an MC-dropout run")
         # An empty mask has no contour, so contour_uncertainty gives None for it.
-        return {label: Segmentation(mask, contour_uncertainty(entropy, mask, UNET_CLASSES)) for label, mask in masks.items()}
+        return {label: Segmentation(mask, contour_uncertainty(entropy, mask, UNET_CLASSES), entropy)
+                for label, mask in masks.items()}
