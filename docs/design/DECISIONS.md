@@ -20,7 +20,7 @@ these, fold it into the LLD. If you disagree, change the code to match the team'
 | 13 | Upload | One loop per request: a NIfTI file, a video (`.mp4`, `.mpg`, `.mpeg`, `.avi`), or the PNG/JPEG frames of one loop ordered by file name. NIfTI and video go to the inference service's `/v1/decode` (OpenCV's FFmpeg reads the video to the end, as 8-bit grayscale); the frame rate a video states is stored on the cine loop (none for NIfTI or images). E03 for a file that cannot be decoded, fewer than 2 or more than 300 frames, or a video mixed with other files. Updated 2026-11-17 (Milestone V) | LLD M2 puts MPEG decoding in the API, which would need FFmpeg installed on every server; the Python service already ships it inside OpenCV, as it already decodes NIfTI. `.mp4` and `.avi` are added because that is what OpenCV and most tools write | `CatalogService.UploadLoopAsync`, `echowave_inference/video.py` |
 | 14 | Propagation without saved anchors | The first and last frames are used as the anchors | LLD 3.2: they are always anchors | `PropagationJobService.StartAsync` |
 | 15 | Order of the propagation gate | Role and status (E02, E09), then anchor masks (E05), then an active job (E06), then service readiness (E07) | The cheapest checks first; the service is contacted last | `PropagationJobService.StartAsync` |
-| 16 | Local database | PostgreSQL 16 from conda-forge in `~/.echowave` (no Docker or Homebrew on the team Mac); secrets in `dotnet user-secrets` | Needs no administrator rights; any PostgreSQL 16 server works | `backend/scripts/dev-db.sh` |
+| 16 | Local database | PostgreSQL 16 for Windows; binaries from `PATH` or the standard installer location, data configurable with `ECHOWAVE_PG_DATA`; secrets in `dotnet user-secrets` | Works with a user-managed cluster or an existing PostgreSQL 16 installation | `backend/scripts/dev-db.ps1` |
 | 17 | Odd frame sizes in MP4 | `make_videos.py` pads a loop with an odd width or height with one black row (bottom) or column (right); nothing is scaled. The manifest gives the original and the video size; the evaluation crops back | MPEG-4 and H.264 store colour at half resolution and need even sizes; OpenCV otherwise drops a row without warning (519 rows came back as 518). 72 of the 100 test loops have an odd side | `echowave_inference/video.py` |
 | 18 | Browser-playable copies | Each CAMUS video is also written in H.264 (`*_h264.mp4`) with the FFmpeg built into OpenCV; no system FFmpeg is installed | The brief asks for H.264 only if FFmpeg is present; OpenCV's own FFmpeg already writes it, so nothing needs installing | `make_videos.py` |
 | 19 | Scoring the video runs | Dice, U and R are reported over the propagated frames only; the ED and ES anchor frames come back as the reference mask (Dice 1) and are marked `anchor` in `frames.csv`. Overlay videos run at 5 fps so each frame can be seen; the loop videos keep the original rate | Counting the anchors would raise every mean without measuring anything | `evaluate_videos.py` |
@@ -37,6 +37,7 @@ these, fold it into the LLD. If you disagree, change the code to match the team'
 | 30 | CI database | The workflow's PostgreSQL 16 container uses `trust` authentication, so no password is kept in the repository; `ECHOWAVE_REQUIRE_TEST_DB=1` turns a missing database into failed tests instead of skipped ones. PyTorch comes from the CPU-only index to keep the download small | A CI run must not pass by skipping the database and API tests | `.github/workflows/ci.yml`, `TestDatabase` |
 | 31 | Change score | Brief M7, not LLD 3.2's mean absolute difference (agreed with the user on 2026-11-18). Frames shrunk to 128 x 128 (area interpolation) and blurred (Gaussian 5 x 5, σ 1), as LLD 3.2 says. Frame i against i − 1: motion = mean Farneback optical-flow length (pyramid 0.5, 3 levels, window 15, 3 iterations, poly_n 5, σ 1.2), appearance = 1 − SSIM (scikit-image, data range 255); below 0.01 px and 1e-4 they count as 0 (Farneback finds ~3e-5 px between identical frames). "Normalised over the loop" = each divided by its loop total, so each is a share of the change; score = 0.5 × motion share + 0.5 × appearance share; frame 0 = 0; the scores add up to 1. The weights are equal, as the brief asks; on 10 CAMUS loops the two measures agree (Spearman 0.68 median) and the LLD score proposes the same anchors, so the 25% rule sees no difference | Dividing by the total keeps the proportions the 25% rule works on; min–max scaling would set the quietest frame to 0 | `echowave_inference/change.py` |
 | 32 | Anchor proposal endpoint | `GET /api/cine-loops/{id}/anchor-proposal` for the Manager and the task's people, in any status: it scores the frames each time (about 0.1 s), runs `AnchorProposal.Propose`, and returns the proposal with every frame's scores and each stretch's share. It saves nothing and writes no audit row (no state changes); the Annotator saves anchors with `PUT .../anchors`. E07 when the service cannot be reached | LLD 10.3 lists no endpoint for UC-13 | `AnchorSelectionService` |
+| 33 | Reliability weight w = 0 | `Reliability.StartingWeight` is 0, so R = A whenever the agreement exists (U still scores a frame without A, and is still shown). A flagged frame with both parts then always gives "Low agreement", since U is not part of R. The threshold stays at the LLD's 0.80 and the bad frame at Dice < 0.80 (NFR-AC-03). Chosen on validation patients 401–450 of the anchor-tracking calibration (2026-11-26, see the finding below); the user asked for the change on 2026-11-26 | LLD 3.2 starts at w = 0.5 and says to adjust it; on validation every share given to U made R rank frames worse | `Reliability`, `services/inference/scripts/choose_reliability.py` |
 
 ## Not built yet (later phases)
 
@@ -59,6 +60,94 @@ At the starting threshold of 0.80 every frame is flagged (100% caught, 100% revi
 propagated frames on the test patients is 0.934, 0.878 and 0.891, above the 0.85 of TC-EW-NF03. Per LLD 3.2 step 4
 ("if R predicts errors poorly, raise the threshold rather than trusting the score"), the thresholds stay at 0.80
 until the team decides; SAM 2's agreement A, or a structure-specific uncertainty, may separate good and bad frames better.
+
+### Bidirectional tracking experiment
+
+Set `ECHOWAVE_TEMPORAL_PROPAGATION=true` in the inference service environment to evaluate the optical-flow
+mode. It tracks masks independently from the two trusted endpoints, measures their Dice overlap as A, and
+uses the U-Net to resolve pixels where the tracks disagree. Model uncertainty is measured around the fused
+contour when entropy is available. The backend combines the signals as R = w(1 − U) + (1 − w)A; w was 0.5 during
+this experiment and is 0 since decision 33 (R = A).
+
+An exploratory run with CAMUS reference anchors flagged 59 of 96 predictions on the patient0460 demo
+at the existing 0.80 cutoff. Across the four sampled test loops, it flagged 141 of 201 predictions,
+including all five with Dice below 0.80. The five low-Dice predictions were all left atrium, so the sample
+does not establish low-Dice recall for the other structures. Anchor tracking is now the service default.
+Production cutoffs still use the dataset or task setting. Run `python services/inference/scripts/calibrate_threshold.py --temporal`
+to evaluate candidate thresholds on validation patients 0401–0450 and check them on test patients 0451–0500.
+The report is separate from the archived independent U-Net evidence.
+
+### Anchor-tracking calibration (2026-11-26)
+
+`calibrate_threshold.py --temporal` ran all 50 validation and 50 test patients (both views, ED and ES reference masks as
+anchors; results in `outputs/calibration_temporal/`, private). Anchor tracking raises the mean Dice of propagated frames
+to 0.961 / 0.930 / 0.941 on validation and 0.960 / 0.931 / 0.939 on test (LV cavity / myocardium / left atrium), and
+leaves almost no bad frames: Dice < 0.80 in 0 / 0 / 12 validation and 0 / 7 / 20 test frames of 1771 and 1593 per structure.
+
+`choose_reliability.py` compared w = 0 to 1 on validation. Spearman(R, Dice) falls steadily as w grows: +0.46 / +0.29 /
++0.50 at w = 0, +0.33 / +0.10 / +0.38 at the LLD's 0.5, +0.11 / −0.15 / +0.05 at w = 1 (U alone). So w = 0 (decision
+33). There are too few bad validation frames to calibrate a threshold on them, so 0.80 stays. Checked once on test:
+
+| Structure | Flagged at R < 0.80, w = 0.5 (val / test) | Flagged at R < 0.80, w = 0 (val / test) | Dice < 0.80 caught on test, w = 0 | Dice < 0.85 caught on test, w = 0 |
+|---|---|---|---|---|
+| LV cavity | 919 / 645 | 38 / 6 | none bad | none bad |
+| Myocardium | 1662 / 1467 | 239 / 137 | 7 of 7 | 14 of 24 |
+| Left atrium | 1358 / 1093 | 357 / 273 | 20 of 20 | 37 of 39 |
+
+On test, 416 of 4779 propagated masks (8.7%) go to review instead of 3205 (67%) at w = 0.5, and every one of the 27
+masks below Dice 0.80 is among them (NFR-AC-03 met). Myocardium is the weak spot: 10 of its 24 test masks between Dice
+0.80 and 0.85 are not flagged. The independent reviewer study is still needed to show the effect on review time.
+
+### Baselines and degraded anchors (2026-11-26)
+
+`services/inference/scripts/robustness_eval.py` on the 50 test patients (results in `outputs/robustness/`, private).
+Mean Dice of propagated frames with the reference anchors (frames below 0.80 in brackets), LV cavity / myocardium /
+left atrium:
+
+| Method | LV cavity | Myocardium | Left atrium |
+|---|---|---|---|
+| U-Net alone | 0.934 (3) | 0.878 (89) | 0.891 (89) |
+| Copy nearest anchor | 0.934 (5) | 0.905 (75) | 0.936 (21) |
+| Optical flow, one direction | 0.945 (2) | 0.907 (30) | 0.899 (127) |
+| Optical flow, nearer of two tracks | 0.960 (0) | 0.936 (6) | 0.938 (26) |
+| Fused (production) | 0.960 (0) | 0.931 (7) | 0.939 (20) |
+
+Tracking from both anchors gives the gain; resolving disagreement with the U-Net adds almost nothing to Dice. What the
+two-track design adds is A, the score that decides the flags. Copying the nearest anchor is already strong because CAMUS
+half-sequences move little between ED and ES.
+
+Degraded anchors (shrunk or grown 3 px, shifted 5 px, or each anchor independently off by up to 3 px and 3 px of
+movement; anchor Dice 0.92–0.97) lower the mean Dice by 0.003–0.017 and raise the share flagged (myocardium 9% → 7–29%,
+left atrium 17% → 14–26%). Every mask below Dice 0.80 is still flagged in every case except anchors shifted 5 px, where
+3 of 6 myocardium masks below 0.80 are missed. No real annotator drew these anchors.
+
+### Structure-wise and lesion-wise metrics (2026-11-26)
+
+Asked for by the mentor: lesion-wise Dice, IoU, sensitivity and specificity besides the mean Dice and IoU.
+`services/inference/scripts/detailed_metrics.py` on the 50 test patients (results in `outputs/detailed_metrics/`,
+private). CAMUS has no lesions, so each connected region of a structure is treated as a lesion, with BraTS 2023
+matching (a missed region and every extra region that touches no reference region count as 0). Lesion-wise
+specificity is undefined, so the pixel specificity is reported. LV cavity / myocardium / left atrium:
+
+| Set | Dice | IoU | Sensitivity | Specificity | Lesion-wise Dice | Extra regions |
+|---|---|---|---|---|---|---|
+| U-Net, ED/ES images (200) | 0.939 / 0.886 / 0.891 | 0.887 / 0.797 / 0.809 | 0.949 / 0.886 / 0.954 | 0.993 / 0.986 / 0.991 | same as Dice | 0 |
+| Propagated, current method (1593 each) | 0.960 / 0.931 / 0.939 | 0.924 / 0.872 / 0.888 | 0.961 / 0.930 / 0.955 | 0.996 / 0.992 / 0.996 | 0.948 / 0.894 / 0.926 | 21 / 67 / 23 |
+| Propagated, U-Net alone | 0.934 / 0.878 / 0.891 | 0.877 / 0.784 / 0.808 | 0.940 / 0.876 / 0.950 | 0.993 / 0.986 / 0.991 | same as Dice | 0 |
+
+Every reference region is found in every set. The current method's lesion-wise scores are lower than its pixel
+scores because tracking leaves small detached fragments in 1–4% of frames (most in the myocardium); each counts as a
+false-positive lesion. Keeping only the region connected to the main mask would remove them; not done yet.
+
+### Paired review-impact study
+
+Use held-out patients 0471–0490, both views and three structures, with one validation-selected threshold per
+structure and one checkpoint. Use `backend/scripts/run_camus_loop.py --review --report outputs/paired_review`
+with explicit patient, view, structure and threshold for each run. ED and ES reference masks supply only the
+anchors. The reviewer sees the queue head's cine image and current generated mask. Each decision is made
+before viewing reference masks or frame Dice. Corrections come from independently drawn binary PNGs.
+The script records the action sequence and compares the same non-anchor indices in the submitted and
+approved versions. `--summarize-review outputs/paired_review` requires all 120 runs before reporting impact.
 
 ## Finding: the MP4 videos give the same result as the NIfTI files (2026-11-17)
 
