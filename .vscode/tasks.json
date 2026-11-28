@@ -1,19 +1,21 @@
 {
-    // Terminal > Run Task... (or Cmd+Shift+B to build, "Run Test Task" for all tests).
+    // Terminal > Run Task... (or Ctrl+Shift+B to build, "Run Test Task" for all tests).
     // Python tasks use the interpreter VS Code has selected (.venv); dotnet comes from PATH.
     "version": "2.0.0",
     "tasks": [
         {
             "label": "Database: start",
-            "detail": "Local PostgreSQL 16 on localhost:5432 (macOS, ~/.echowave)",
-            "type": "shell",
-            "command": "backend/scripts/dev-db.sh start",
+            "detail": "Local PostgreSQL 16 on localhost:5432 (Windows)",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "backend/scripts/dev-db.ps1", "start"],
             "problemMatcher": []
         },
         {
             "label": "Database: status",
-            "type": "shell",
-            "command": "backend/scripts/dev-db.sh status",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "backend/scripts/dev-db.ps1", "status"],
             "problemMatcher": []
         },
         {
@@ -105,6 +107,14 @@
             "type": "shell",
             "command": "${command:python.interpreterPath}",
             "args": ["services/inference/scripts/package_mentor.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Report: professor evaluation",
+            "detail": "Validate full CAMUS test coverage and rebuild the report, demo script, JSON and WhatsApp summary from real outputs",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/professor_report.py"],
             "problemMatcher": []
         },
         {

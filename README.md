@@ -20,10 +20,10 @@ case specifications and the decisions taken while building.
 └── models/, outputs/      Trained models and results (git-ignored)
 ```
 
-## Setup (Python 3.11+, tested with 3.14 on Apple Silicon)
-```bash
-python3 -m venv .venv
-source .venv/bin/activate                # Windows: .\.venv\Scripts\Activate.ps1
+## Setup on Windows (Python 3.11+, tested with 3.14)
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install -r services/inference/requirements.txt
 pip install -e . -e services/inference
 python -m pytest
@@ -47,7 +47,7 @@ C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
 
 - **Terminal > Run Task:** `Start everything` (database, inference service, API), `Check: CAMUS loop end to end`
   (asks for patient, view and structure, then writes a review report to `outputs/review/` that opens as a preview),
-  `Test: everything` (type check, Python tests, .NET tests), `Build: backend` (Cmd+Shift+B), and each part alone.
+  `Test: everything` (type check, Python tests, .NET tests), `Build: backend` (Ctrl+Shift+B), and each part alone.
 - **Run and Debug (F5):** `Debug: inference service + API` (starts the database first), each service alone, the
   end-to-end check, or the current Python file.
 - **Testing panel:** all Python tests (pytest). The .NET tests appear once C# Dev Kit has loaded `backend/EchoWave.sln`.
@@ -55,8 +55,9 @@ C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
   result on the command line (0 errors at present).
 
 Troubleshooting:
-- *"The .NET SDK cannot be located"* or `dotnet: command not found`: the SDK must be on the PATH of your login shell.
-  With an SDK in `~/.dotnet`, add `export PATH="$HOME/.dotnet:$PATH"` to `~/.zshrc`, then quit and reopen VS Code.
+- *"The .NET SDK cannot be located"* or `dotnet` is not recognized: install the SDK selected by `backend/global.json`,
+  ensure `C:\Program Files\dotnet` is on `PATH`, then restart VS Code. Run `where.exe dotnet` and `dotnet --list-sdks`
+  in PowerShell to verify the installation.
 - Database tests are skipped: PostgreSQL is not running (`Database: start`).
 - On a new, empty database the API logs one error about `__EFMigrationsHistory` while it creates the tables. That is
   EF Core checking for the table before the first migration; nothing failed.
@@ -65,8 +66,8 @@ Troubleshooting:
 A U-Net that segments the LV cavity, myocardium and left atrium in CAMUS echo frames,
 with post-processing, per-class Dice/IoU and Monte-Carlo-dropout uncertainty maps.
 
-```bash
-source .venv/bin/activate
+```powershell
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 pip install -e .
 python -m ultrasound.train --epochs 40          # saves models/camus_unet.pt (add --overwrite to replace it)
@@ -145,7 +146,15 @@ the mentor only, and must not go anywhere public. The same steps are VS Code tas
 python services/inference/scripts/make_videos.py      # outputs/videos: 100 test loops as mp4v and H.264, manifest.csv
 python services/inference/scripts/evaluate_videos.py  # needs the service; outputs/video_eval (about 30 min, resumes)
 python services/inference/scripts/package_mentor.py   # outputs/mentor_package and EchoWave_CAMUS_video_results.zip
+python services/inference/scripts/professor_report.py # verified dataset report, demo flow, JSON and WhatsApp summary
 ```
+
+`professor_report.py` is report-only: it does not rerun inference. It checks that the selected checkpoint matches
+the evaluation model and that all 50 held-out test patients / 100 loops are present before reading the real CSV and
+JSON outputs. It writes `outputs/professor_report/evaluation_report.md`, `demo_script.md`,
+`whatsapp_summary.txt`, `evaluation_summary.json`, three visual example strips and
+`EchoWave_professor_material.zip`. The WPF Manager's **Model evaluation** page reads that JSON.
+It refuses incomplete inputs instead of filling gaps with demonstration values.
 
 Each loop is written in its stored order (ED first, ES last, checked against `Info_<view>.cfg`) at the `FrameRate`
 of that file (43.8–56.6 fps). MP4 needs even sizes, so 72 loops get one black row or column (DECISIONS.md, 17).
@@ -174,18 +183,21 @@ ASP.NET Core Web API on .NET 10 in the four projects of LLD 5.1, with EF Core 10
 | `EchoWave.Application` | The services of each step (catalog, annotation, propagation, submission, review, approval, history, export), `IPropagationService` (5.5) and the propagation job runner |
 | `EchoWave.Infrastructure` | EF Core model and migrations, file store, inference-service client, background worker |
 | `EchoWave.Api` | Controllers, JWT sign-in with the three roles, errors as `{code, message, details}` |
+| `EchoWave.Desktop` | WPF desktop client with backend JWT sign-in and live manager datasets, tasks, and account lists |
 | `EchoWave.Tests` | xUnit: domain rules, infrastructure, and the API (first slice, review and export) against PostgreSQL |
 
 ### Run it locally
-Once: a PostgreSQL 16 server (on the team Mac, a conda-forge copy in `~/.echowave`), and these user secrets for the
+Once: install PostgreSQL 16 for Windows and ensure its `bin` directory is on `PATH` (the helper also checks the
+standard `C:\Program Files\PostgreSQL\16\bin` location). Then configure these user secrets for the
 API (`dotnet user-secrets set "<key>" "<value>" --project backend/src/EchoWave.Api`): `ConnectionStrings:EchoWave`,
 `ConnectionStrings:EchoWaveTests`, `InferenceService:ServiceKey` (the key in `services/inference/.env`),
 `Jwt:SigningKey` (32+ characters) and `Seed:Passwords:Manager`, `:Annotator`, `:Reviewer`.
 
-```bash
-backend/scripts/dev-db.sh start                                       # PostgreSQL on localhost:5432
+```powershell
+.\backend\scripts\dev-db.ps1 start                                   # PostgreSQL on localhost:5432
 python -m echowave_inference                                          # inference service, 127.0.0.1:8000
 dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, http://localhost:5278
+dotnet run --project backend/src/EchoWave.Desktop                     # WPF client (run after the API)
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
@@ -193,6 +205,7 @@ dotnet test backend/EchoWave.sln                                      # 159 test
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
+The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_API_URL` to override it.
 
 ### Endpoints (under `/api`, with a JWT bearer token)
 | Method and path | Who | Purpose |

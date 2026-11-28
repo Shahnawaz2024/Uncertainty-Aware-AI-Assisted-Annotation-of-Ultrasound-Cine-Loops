@@ -1,4 +1,4 @@
-# Tested with Python 3.14 on macOS (Apple Silicon, MPS).
+# Tested with Python 3.14. GPU acceleration is selected at runtime when available.
 matplotlib==3.11.2
 nibabel==5.4.2
 numpy==2.5.4
