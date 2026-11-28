@@ -1,0 +1,53 @@
+{
+    // Run and Debug (F5). The API needs the database; "Debug: inference service + API" starts it first.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: inference service",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "echowave_inference",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": ".NET: API (Development)",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "Build: backend",
+            "program": "${workspaceFolder}/backend/src/EchoWave.Api/bin/Debug/net10.0/EchoWave.Api.dll",
+            "cwd": "${workspaceFolder}/backend/src/EchoWave.Api",
+            "env": {
+                "ASPNETCORE_ENVIRONMENT": "Development",
+                "ASPNETCORE_URLS": "http://localhost:5278"
+            },
+            "console": "integratedTerminal",
+            "stopAtEntry": false
+        },
+        {
+            "name": "Python: CAMUS end-to-end check",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/backend/scripts/run_camus_loop.py",
+            "args": ["--patient", "patient0451", "--view", "4CH", "--structure", "LVCavity"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "Python: current file",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Debug: inference service + API",
+            "configurations": ["Python: inference service", ".NET: API (Development)"],
+            "preLaunchTask": "Database: start",
+            "stopAll": true
+        }
+    ]
+}

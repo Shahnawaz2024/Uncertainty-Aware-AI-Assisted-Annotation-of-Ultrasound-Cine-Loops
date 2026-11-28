@@ -1,0 +1,177 @@
+# Decisions where the LLD was silent or out of date
+
+Taken while building the backend (2026-11-12). The LLD stays the source of truth; when the team agrees with one of
+these, fold it into the LLD. If you disagree, change the code to match the team's choice and delete the line here.
+
+| # | Topic | Decision | Why | Where |
+|---|---|---|---|---|
+| 1 | .NET version | .NET 10 (LTS, supported to November 2028) instead of .NET 8 | .NET 8 went out of support on 10 November 2026 | `backend/global.json` |
+| 2 | Reason on unflagged frames | A missing part of the score (Agreement / Uncertainty / Score unavailable) is stored even when the frame is not flagged; with both U and A, only flagged frames get a reason | TC-EW-QA01 shows "Agreement unavailable" next to R = 0.90, which is above the 0.80 threshold | `Reliability.Assess` |
+| 3 | Empty mask | New reason `EmptyMask` (R = 0, always flagged) | None of the five LLD reasons describes it, and "Score unavailable" would be wrong because a score of 0 is computed | `FlagReason` |
+| 4 | Weaker part on a tie | When 1 − U equals A, the reason is High uncertainty | The LLD names the weaker part but not a tie | `Reliability.Assess` |
+| 5 | "Annotator opens the loop" | An explicit `POST /api/cine-loops/{id}/open` (M4); opening again changes nothing | LLD 10.3 has no endpoint for the Not started → In progress transition; an explicit call is clearer than changing status on the first save | `CineLoop.Open` |
+| 6 | Frame scores | `GET /api/cine-loops/{id}/frames` lists each frame's U, A, R, flag and reason (M4) | LLD 10.3 has image and mask endpoints only | M4 |
+| 7 | Review progress | "Reviewed of to review": accepted or corrected frames, of all frames that are flagged or have a decision | TC-EW-RC01 shows "2 of 5" but does not say how re-propagated or voluntarily corrected frames count | `ReviewQueue.Progress` |
+| 8 | Anchor proposal order | When several intervals hold more than 25% of the change, the one with the most change gets the next anchor | LLD 3.2 does not give an order | `AnchorProposal.Propose` |
+| 9 | Inference service reply | JSON with each mask as a base64 PNG; headers `X-Service-Key` and `X-Request-Id` | LLD 10.2 fixes the request (multipart) but not the reply or the header names | `services/inference/` |
+| 10 | U-Net mask and U | Mask: the usual prediction plus post-processing (as in the reported Dice). U: 10 MC-dropout passes, seeded so a run is repeatable | LLD 3.2 defines U but not which pass gives the mask | `UNetEngine.segment_all` |
+| 11 | Mask revision paths | Working revisions keep `masks/{frame}/r0001.png`; review revisions of version vN go to `masks/{frame}/v{n}/r0001.png` | Both scopes number revisions from 1, so the LLD path alone would collide | `ArtifactPaths.Mask` |
+| 12 | Propagated masks on disk | A propagated revision points at the job's output file (`jobs/{jobId}/fused/000005.png`) instead of a copy under `masks/` | The file is already immutable; a copy would add nothing | `PropagationJobRunner` |
+| 13 | Upload | One loop per request: a NIfTI file, a video (`.mp4`, `.mpg`, `.mpeg`, `.avi`), or the PNG/JPEG frames of one loop ordered by file name. NIfTI and video go to the inference service's `/v1/decode` (OpenCV's FFmpeg reads the video to the end, as 8-bit grayscale); the frame rate a video states is stored on the cine loop (none for NIfTI or images). E03 for a file that cannot be decoded, fewer than 2 or more than 300 frames, or a video mixed with other files. Updated 2026-11-17 (Milestone V) | LLD M2 puts MPEG decoding in the API, which would need FFmpeg installed on every server; the Python service already ships it inside OpenCV, as it already decodes NIfTI. `.mp4` and `.avi` are added because that is what OpenCV and most tools write | `CatalogService.UploadLoopAsync`, `echowave_inference/video.py` |
+| 14 | Propagation without saved anchors | The first and last frames are used as the anchors | LLD 3.2: they are always anchors | `PropagationJobService.StartAsync` |
+| 15 | Order of the propagation gate | Role and status (E02, E09), then anchor masks (E05), then an active job (E06), then service readiness (E07) | The cheapest checks first; the service is contacted last | `PropagationJobService.StartAsync` |
+| 16 | Local database | PostgreSQL 16 for Windows; binaries from `PATH` or the standard installer location, data configurable with `ECHOWAVE_PG_DATA`; secrets in `dotnet user-secrets` | Works with a user-managed cluster or an existing PostgreSQL 16 installation | `backend/scripts/dev-db.ps1` |
+| 17 | Odd frame sizes in MP4 | `make_videos.py` pads a loop with an odd width or height with one black row (bottom) or column (right); nothing is scaled. The manifest gives the original and the video size; the evaluation crops back | MPEG-4 and H.264 store colour at half resolution and need even sizes; OpenCV otherwise drops a row without warning (519 rows came back as 518). 72 of the 100 test loops have an odd side | `echowave_inference/video.py` |
+| 18 | Browser-playable copies | Each CAMUS video is also written in H.264 (`*_h264.mp4`) with the FFmpeg built into OpenCV; no system FFmpeg is installed | The brief asks for H.264 only if FFmpeg is present; OpenCV's own FFmpeg already writes it, so nothing needs installing | `make_videos.py` |
+| 19 | Scoring the video runs | Dice, U and R are reported over the propagated frames only; the ED and ES anchor frames come back as the reference mask (Dice 1) and are marked `anchor` in `frames.csv`. Overlay videos run at 5 fps so each frame can be seen; the loop videos keep the original rate | Counting the anchors would raise every mean without measuring anything | `evaluate_videos.py` |
+| 20 | The five completeness checks | (1) every frame has a mask; (2) every anchor has a mask drawn by a person (the Annotator's, or a correction copied back on return); (3) nothing is out of date; (4) no propagation or re-propagation job is queued or running; (5) every flagged frame, and every re-propagated frame, has a decision. Submission needs 1–4 and answers E06, E05 or E08 (naming the intervals to propagate again); approval needs all five and answers E10 with the first failure as the message and every failure in `details`. `GET .../completeness` shows them (Not applicable for check 5 before review). Added 2026-11-18 (M5) | LLD 3.2, 8.3 and UC-22 name "five completeness checks" without listing them; LLD 5.4 says M8 checks "no job is active, nothing is out of date and every flag is decided" | `Completeness.Evaluate` |
+| 21 | Correcting a frame | Three ways in, one rule: `POST .../frames/{n}/decision` as JSON `accept` or `reject`, or as multipart `decision=correct` with the mask; and the reviewer's `PUT .../frames/{n}/mask` while Under review is a correction too. Decisions on anchor frames are refused (E02, 409): they are trusted already, and a wrong anchor is a reason to return the set (UC-18 alternative flow). Any propagated frame, flagged or not, can be accepted or corrected | LLD 10.3 lists the decision endpoint for "accept, or reject" and PUT mask for "Annotator, Reviewer"; the brief puts correct on the decision endpoint | `ReviewService`, `CineLoopReviewController` |
+| 22 | Recording a rejection | The re-propagation job stores the submitted version and the rejected frame. The rejected frame is recorded as Re-propagated only when the run succeeds, in the same transaction as the new masks; a failed or cancelled run changes nothing, not even that decision. While the job runs, decisions inside its interval are refused (E02) and frames outside it can still be decided (LLD 8.4); returning and approving wait for it. The runner stores the results under the loop's lock and skips any frame the reviewer has trusted meanwhile | LLD 3.2 rules 4 and 6 together: the decision is "recorded as Re-propagated", yet a failed run must leave "nothing in the interval" changed | `PropagationJobRunner`, `ReviewService.RejectAsync` |
+| 23 | What a return carries back | The reviewer's corrected masks are copied into the working set as anchors with an expert-corrected revision (author: the reviewer). Their neighbouring intervals go out of date (decision of LLD 3.2), so the Annotator propagates again before resubmitting (E08 otherwise). Accepted frames and re-propagated review masks are not carried; the next propagation regenerates them | LLD 6.3: "reviewer corrections are copied into the working set as trusted frames"; LLD 3.2 rule 1: "a corrected frame becomes an anchor for any later propagation" | `ReviewService.ReturnAsync` |
+| 24 | Version folders | `versions/v{n}/masks/{frame:06d}.png` holds a copy of every frame's mask and `manifest.json` lists each frame's mask file, SHA-256, origin, scope, revision, author or model, U, A, R, flag and reason (approved versions add the decision, reviewer and time). For a corrected frame the scores are those of the propagated mask it replaced. Submission, decisions, return and approval lock the loop's row (`SELECT ... FOR UPDATE`) for their transaction, so a version number is written once; files left by a run that never committed are removed before writing | LLD 9.1 and 9.5 fix the folder and its content but not the manifest's fields, nor what happens when two requests submit or approve at once | `VersionFolder`, `IAppDbContext.LockLoopAsync` |
+| 25 | Export | Built during the request; `POST /api/export-jobs` answers 201 with the finished job (Succeeded with the file, or a Failed row with the reason) instead of 202. Exactly one of `loopIds`, `taskId`, `datasetId`: named loops must all be approved (E10 names the first that is not); a task or dataset exports its approved loops (E10 when there are none). The Manager may export anything, an Expert Reviewer only the loops of tasks they review; the job can be opened by the Manager and by whoever asked for it. ZIP: `manifest.json`, `masks/{loop name}/{frame:06d}.png` (the id's first 8 characters added when two loops share a name) and `review_log.csv` from the audit rows of the review actions | The package holds only masks, so building it takes about a second; the LLD's "long work returns 202" can be met by moving `ExportService.CreateAsync` to the worker if exports grow (whole datasets with frames) | `ExportService` |
+| 26 | The loop's current mask, reopening, and approved loops | `GET .../frames/{n}/mask` returns the mask of the current set: the review set while Under review, the approved version once Approved, else the working set. `POST .../open` also reopens a returned set (extends decision 5). Any reviewer action on an approved loop is E09 ("This cine loop is read-only.") rather than E02 | One endpoint per screen state keeps the client simple; TC-EW-NF04 expects edits after approval to be refused as read-only | `LoopQueryService.MaskAsync`, `CineLoop.EnsureReviewableBy` |
+| 27 | Changing a role | Allowed, as TC-EW-UT01 step 3 asks, but only while the account is the Annotator or Expert Reviewer of no unfinished task (E02 otherwise), and never for the last active Manager. A token issued before the change is refused (E01 "Your role has changed. Sign in again."), since its role claim would still grant the old role. Agreed with the user on 2026-11-18 (M6) | The brief says the role is set at creation; the test case changes it. A task must keep an Annotator and an Expert Reviewer of the right roles (LLD 9.4) | `AccountRules.EnsureCanChangeRole`, `AccountService.GetActiveUserAsync` |
+| 28 | Account rules | Usernames: 3–64 of `a-z 0-9 . - _`, stored in lower case, unique (409). Passwords: 10–128 characters, set by the Manager at creation or by a reset (`PUT /users/{id}/password`); there is no self-service change yet. The last active Manager cannot be suspended or demoted, and a Manager cannot suspend their own account; editing and suspending lock the account and the active Managers so two Managers cannot remove each other at once. Suspending is allowed with unfinished tasks; the reply lists them (reassignment is not built) | LLD 9.4 has no account fields; these keep the platform administrable | `AccountRules`, `AccountService` |
+| 29 | Idempotency-Key | Optional header on propagation start, submission, approval and export (LLD 11.2, brief M6), and also on frame decisions (a reject starts a job) and returns. Kept per user and key in `idempotency_keys`. Same key and request (method, path, query, media type, body; a multipart boundary is ignored): the first response again with `Idempotent-Replayed: true`. Same key, different request: 409 `Validation`. A key still running: 409. Only 2xx responses are stored, for 24 hours; a failed request changed nothing (LLD 3.4), so its key may be sent again. A pending key older than 2 minutes (the API stopped mid-request) is taken over | LLD 11.2 names the mechanism only; storing only successes avoids replaying a stale error after the cause is fixed | `IdempotencyMiddleware` |
+| 30 | CI database | The workflow's PostgreSQL 16 container uses `trust` authentication, so no password is kept in the repository; `ECHOWAVE_REQUIRE_TEST_DB=1` turns a missing database into failed tests instead of skipped ones. PyTorch comes from the CPU-only index to keep the download small | A CI run must not pass by skipping the database and API tests | `.github/workflows/ci.yml`, `TestDatabase` |
+| 31 | Change score | Brief M7, not LLD 3.2's mean absolute difference (agreed with the user on 2026-11-18). Frames shrunk to 128 x 128 (area interpolation) and blurred (Gaussian 5 x 5, σ 1), as LLD 3.2 says. Frame i against i − 1: motion = mean Farneback optical-flow length (pyramid 0.5, 3 levels, window 15, 3 iterations, poly_n 5, σ 1.2), appearance = 1 − SSIM (scikit-image, data range 255); below 0.01 px and 1e-4 they count as 0 (Farneback finds ~3e-5 px between identical frames). "Normalised over the loop" = each divided by its loop total, so each is a share of the change; score = 0.5 × motion share + 0.5 × appearance share; frame 0 = 0; the scores add up to 1. The weights are equal, as the brief asks; on 10 CAMUS loops the two measures agree (Spearman 0.68 median) and the LLD score proposes the same anchors, so the 25% rule sees no difference | Dividing by the total keeps the proportions the 25% rule works on; min–max scaling would set the quietest frame to 0 | `echowave_inference/change.py` |
+| 32 | Anchor proposal endpoint | `GET /api/cine-loops/{id}/anchor-proposal` for the Manager and the task's people, in any status: it scores the frames each time (about 0.1 s), runs `AnchorProposal.Propose`, and returns the proposal with every frame's scores and each stretch's share. It saves nothing and writes no audit row (no state changes); the Annotator saves anchors with `PUT .../anchors`. E07 when the service cannot be reached | LLD 10.3 lists no endpoint for UC-13 | `AnchorSelectionService` |
+| 33 | Reliability weight w = 0 | `Reliability.StartingWeight` is 0, so R = A whenever the agreement exists (U still scores a frame without A, and is still shown). A flagged frame with both parts then always gives "Low agreement", since U is not part of R. The threshold stays at the LLD's 0.80 and the bad frame at Dice < 0.80 (NFR-AC-03). Chosen on validation patients 401–450 of the anchor-tracking calibration (2026-11-26, see the finding below); the user asked for the change on 2026-11-26 | LLD 3.2 starts at w = 0.5 and says to adjust it; on validation every share given to U made R rank frames worse | `Reliability`, `services/inference/scripts/choose_reliability.py` |
+
+## Not built yet (later phases)
+
+- Auto-save of drawings, and SAM 2 / MedSAM2 with forward and backward agreement A.
+- Users changing their own password, and reassigning a suspended person's tasks.
+- ROI-box saving, and so the submission and export of ROI-box tasks (submitting one is refused with E02).
+
+## Finding: the U-Net's uncertainty is a weak error signal
+
+`services/inference/scripts/calibrate_threshold.py` ran LLD 3.2 steps 1–4 (validation patients 401–450, checked on
+451–500). R = 1 − U for the U-Net. A bad frame has true Dice below 0.80 (NFR-AC-03).
+
+| Structure | Bad frames (val / test) | Spearman(R, Dice) (val / test) | Calibrated threshold | Caught on test | Sent to review on test |
+|---|---|---|---|---|---|
+| LV cavity | 1 / 3 of 1771 / 1593 | +0.31 / +0.34 | 0.543 (from 1 frame) | 0 of 3 | 0% |
+| Myocardium | 133 / 89 | +0.14 / −0.10 | 0.590 | 81% | 76% |
+| Left atrium | 142 / 89 | +0.46 / +0.19 | 0.567 | 84% | 52% |
+
+At the starting threshold of 0.80 every frame is flagged (100% caught, 100% reviewed). The mean Dice of
+propagated frames on the test patients is 0.934, 0.878 and 0.891, above the 0.85 of TC-EW-NF03. Per LLD 3.2 step 4
+("if R predicts errors poorly, raise the threshold rather than trusting the score"), the thresholds stay at 0.80
+until the team decides; SAM 2's agreement A, or a structure-specific uncertainty, may separate good and bad frames better.
+
+### Bidirectional tracking experiment
+
+Set `ECHOWAVE_TEMPORAL_PROPAGATION=true` in the inference service environment to evaluate the optical-flow
+mode. It tracks masks independently from the two trusted endpoints, measures their Dice overlap as A, and
+uses the U-Net to resolve pixels where the tracks disagree. Model uncertainty is measured around the fused
+contour when entropy is available. The backend combines the signals as R = w(1 − U) + (1 − w)A; w was 0.5 during
+this experiment and is 0 since decision 33 (R = A).
+
+An exploratory run with CAMUS reference anchors flagged 59 of 96 predictions on the patient0460 demo
+at the existing 0.80 cutoff. Across the four sampled test loops, it flagged 141 of 201 predictions,
+including all five with Dice below 0.80. The five low-Dice predictions were all left atrium, so the sample
+does not establish low-Dice recall for the other structures. Anchor tracking is now the service default.
+Production cutoffs still use the dataset or task setting. Run `python services/inference/scripts/calibrate_threshold.py --temporal`
+to evaluate candidate thresholds on validation patients 0401–0450 and check them on test patients 0451–0500.
+The report is separate from the archived independent U-Net evidence.
+
+### Anchor-tracking calibration (2026-11-26)
+
+`calibrate_threshold.py --temporal` ran all 50 validation and 50 test patients (both views, ED and ES reference masks as
+anchors; results in `outputs/calibration_temporal/`, private). Anchor tracking raises the mean Dice of propagated frames
+to 0.961 / 0.930 / 0.941 on validation and 0.960 / 0.931 / 0.939 on test (LV cavity / myocardium / left atrium), and
+leaves almost no bad frames: Dice < 0.80 in 0 / 0 / 12 validation and 0 / 7 / 20 test frames of 1771 and 1593 per structure.
+
+`choose_reliability.py` compared w = 0 to 1 on validation. Spearman(R, Dice) falls steadily as w grows: +0.46 / +0.29 /
++0.50 at w = 0, +0.33 / +0.10 / +0.38 at the LLD's 0.5, +0.11 / −0.15 / +0.05 at w = 1 (U alone). So w = 0 (decision
+33). There are too few bad validation frames to calibrate a threshold on them, so 0.80 stays. Checked once on test:
+
+| Structure | Flagged at R < 0.80, w = 0.5 (val / test) | Flagged at R < 0.80, w = 0 (val / test) | Dice < 0.80 caught on test, w = 0 | Dice < 0.85 caught on test, w = 0 |
+|---|---|---|---|---|
+| LV cavity | 919 / 645 | 38 / 6 | none bad | none bad |
+| Myocardium | 1662 / 1467 | 239 / 137 | 7 of 7 | 14 of 24 |
+| Left atrium | 1358 / 1093 | 357 / 273 | 20 of 20 | 37 of 39 |
+
+On test, 416 of 4779 propagated masks (8.7%) go to review instead of 3205 (67%) at w = 0.5, and every one of the 27
+masks below Dice 0.80 is among them (NFR-AC-03 met). Myocardium is the weak spot: 10 of its 24 test masks between Dice
+0.80 and 0.85 are not flagged. The independent reviewer study is still needed to show the effect on review time.
+
+### Baselines and degraded anchors (2026-11-26)
+
+`services/inference/scripts/robustness_eval.py` on the 50 test patients (results in `outputs/robustness/`, private).
+Mean Dice of propagated frames with the reference anchors (frames below 0.80 in brackets), LV cavity / myocardium /
+left atrium:
+
+| Method | LV cavity | Myocardium | Left atrium |
+|---|---|---|---|
+| U-Net alone | 0.934 (3) | 0.878 (89) | 0.891 (89) |
+| Copy nearest anchor | 0.934 (5) | 0.905 (75) | 0.936 (21) |
+| Optical flow, one direction | 0.945 (2) | 0.907 (30) | 0.899 (127) |
+| Optical flow, nearer of two tracks | 0.960 (0) | 0.936 (6) | 0.938 (26) |
+| Fused (production) | 0.960 (0) | 0.931 (7) | 0.939 (20) |
+
+Tracking from both anchors gives the gain; resolving disagreement with the U-Net adds almost nothing to Dice. What the
+two-track design adds is A, the score that decides the flags. Copying the nearest anchor is already strong because CAMUS
+half-sequences move little between ED and ES.
+
+Degraded anchors (shrunk or grown 3 px, shifted 5 px, or each anchor independently off by up to 3 px and 3 px of
+movement; anchor Dice 0.92–0.97) lower the mean Dice by 0.003–0.017 and raise the share flagged (myocardium 9% → 7–29%,
+left atrium 17% → 14–26%). Every mask below Dice 0.80 is still flagged in every case except anchors shifted 5 px, where
+3 of 6 myocardium masks below 0.80 are missed. No real annotator drew these anchors.
+
+### Structure-wise and lesion-wise metrics (2026-11-26)
+
+Asked for by the mentor: lesion-wise Dice, IoU, sensitivity and specificity besides the mean Dice and IoU.
+`services/inference/scripts/detailed_metrics.py` on the 50 test patients (results in `outputs/detailed_metrics/`,
+private). CAMUS has no lesions, so each connected region of a structure is treated as a lesion, with BraTS 2023
+matching (a missed region and every extra region that touches no reference region count as 0). Lesion-wise
+specificity is undefined, so the pixel specificity is reported. LV cavity / myocardium / left atrium:
+
+| Set | Dice | IoU | Sensitivity | Specificity | Lesion-wise Dice | Extra regions |
+|---|---|---|---|---|---|---|
+| U-Net, ED/ES images (200) | 0.939 / 0.886 / 0.891 | 0.887 / 0.797 / 0.809 | 0.949 / 0.886 / 0.954 | 0.993 / 0.986 / 0.991 | same as Dice | 0 |
+| Propagated, current method (1593 each) | 0.960 / 0.931 / 0.939 | 0.924 / 0.872 / 0.888 | 0.961 / 0.930 / 0.955 | 0.996 / 0.992 / 0.996 | 0.948 / 0.894 / 0.926 | 21 / 67 / 23 |
+| Propagated, U-Net alone | 0.934 / 0.878 / 0.891 | 0.877 / 0.784 / 0.808 | 0.940 / 0.876 / 0.950 | 0.993 / 0.986 / 0.991 | same as Dice | 0 |
+
+Every reference region is found in every set. The current method's lesion-wise scores are lower than its pixel
+scores because tracking leaves small detached fragments in 1–4% of frames (most in the myocardium); each counts as a
+false-positive lesion. Keeping only the region connected to the main mask would remove them; not done yet.
+
+### Paired review-impact study
+
+Use held-out patients 0471–0490, both views and three structures, with one validation-selected threshold per
+structure and one checkpoint. Use `backend/scripts/run_camus_loop.py --review --report outputs/paired_review`
+with explicit patient, view, structure and threshold for each run. ED and ES reference masks supply only the
+anchors. The reviewer sees the queue head's cine image and current generated mask. Each decision is made
+before viewing reference masks or frame Dice. Corrections come from independently drawn binary PNGs.
+The script records the action sequence and compares the same non-anchor indices in the submitted and
+approved versions. `--summarize-review outputs/paired_review` requires all 120 runs before reporting impact.
+
+## Finding: the MP4 videos give the same result as the NIfTI files (2026-11-17)
+
+`services/inference/scripts/evaluate_videos.py` ran the 100 test loops (patients 451–500, both views) from the MP4
+videos of `make_videos.py` and from the NIfTI files, through `/v1/decode` and `/v1/propagate`, with the reference ED
+and ES masks as anchors. The mp4v compression changes the pixels by 1.40 ± 0.05 grey levels (of 255). Mean Dice of the
+propagated frames from MP4 / NIfTI: LV cavity 0.934 / 0.934, myocardium 0.878 / 0.878, left atrium 0.891 / 0.891; the
+largest change on one frame is 0.062 (left atrium). Video input is therefore safe for evaluation; the remaining errors
+are the U-Net's (worst loop: patient0463 2CH, a left-atrium mask spilling below the atrium). Every frame is still
+flagged at R < 0.80, as in the calibration finding above.
+
+## Finding: on CAMUS the anchor proposal is close to evenly spaced anchors (2026-11-18)
+
+`backend/scripts/check_anchor_proposal.py` asked the API for the anchor proposal of 10 test loops (patients 451–455,
+both views; 13 to 23 frames).
+- **Scores:** every change score matched the script's own recomputation to within 1e-6, and every proposal followed
+  the rule.
+- **Anchors:** each loop got 2 to 4 anchors and reached the 20% cap; a loop under 15 frames allows no extra anchor.
+- **Even change:** CAMUS half sequences change almost evenly from ED to ES. The largest frame score is 1.13–1.67 × the
+  mean (coefficient of variation 0.08–0.20), so each extra anchor falls where half of a stretch's change has built up,
+  near its middle.
+- **LV area:** every extra anchor next to the middle of the loop sits on the frame where the LV cavity area is halfway
+  from ED to ES. That frame is also the loop's middle in all 10 loops, so this says little on its own.
+- **Score choice:** LLD 3.2's mean absolute difference proposes the same anchors in all 10 loops, so the choice of
+  score (decision 31) does not change the proposal on CAMUS.
+- **Where it may matter:** full cycles, uneven loops or non-CAMUS data could show a difference. The results are in
+  `outputs/anchor_check/` (private: CAMUS data).

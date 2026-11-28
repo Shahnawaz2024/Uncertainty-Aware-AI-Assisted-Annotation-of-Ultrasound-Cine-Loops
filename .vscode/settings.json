@@ -1,0 +1,25 @@
+{
+    "code-runner.executorMapByGlob": {
+        "*Tests.cs": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '$workspaceRoot\\backend\\scripts\\test-file.ps1' '$fullFileName'"
+    },
+    "code-runner.executorMap": {
+        "python": "$workspaceRoot\\.venv\\Scripts\\python.exe -u $fullFileName"
+    },
+    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+    "python.analysis.extraPaths": ["./src", "./services/inference", "./services/inference/tests"],
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestArgs": [],
+    "python.terminal.useEnvFile": true,
+    "dotnet.defaultSolution": "backend/EchoWave.sln",
+    "workbench.editorAssociations": {
+        "**/outputs/review/**/*.md": "vscode.markdown.preview.editor",
+        "**/outputs/video_eval/*.md": "vscode.markdown.preview.editor",
+        "**/outputs/mentor_package/*.md": "vscode.markdown.preview.editor"
+    },
+    "files.exclude": {
+        "**/bin": true,
+        "**/obj": true
+    },
+    "python-envs.defaultEnvManager": "ms-python.python:system"
+}

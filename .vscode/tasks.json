@@ -1,0 +1,166 @@
+{
+    // Terminal > Run Task... (or Ctrl+Shift+B to build, "Run Test Task" for all tests).
+    // Python tasks use the interpreter VS Code has selected (.venv); dotnet comes from PATH.
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Database: start",
+            "detail": "Local PostgreSQL 16 on localhost:5432 (Windows)",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "backend/scripts/dev-db.ps1", "start"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Database: status",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "backend/scripts/dev-db.ps1", "status"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Inference service: start",
+            "detail": "FastAPI + U-Net on 127.0.0.1:8000; stop with the trash icon in its terminal",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["-m", "echowave_inference"],
+            "isBackground": true,
+            "presentation": { "panel": "dedicated", "group": "services" },
+            "problemMatcher": {
+                "owner": "echowave-inference",
+                "pattern": { "regexp": "^__never__$" },
+                "background": { "activeBegin": true, "beginsPattern": "Started server process", "endsPattern": "Uvicorn running on" }
+            }
+        },
+        {
+            "label": "API: start",
+            "detail": "ASP.NET Core API on http://localhost:5278 (Development: migrates the database, seeds the accounts)",
+            "type": "shell",
+            "command": "dotnet",
+            "args": ["run", "--project", "backend/src/EchoWave.Api", "--launch-profile", "http"],
+            "isBackground": true,
+            "presentation": { "panel": "dedicated", "group": "services" },
+            "problemMatcher": {
+                "owner": "echowave-api",
+                "pattern": { "regexp": "^__never__$" },
+                "background": { "activeBegin": true, "beginsPattern": "Building", "endsPattern": "Now listening on" }
+            }
+        },
+        {
+            "label": "Start everything",
+            "detail": "Database, inference service and API, in that order",
+            "dependsOrder": "sequence",
+            "dependsOn": ["Database: start", "Inference service: start", "API: start"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Check: CAMUS loop end to end",
+            "detail": "Upload, task, ED/ES anchors, propagation, checks, then a review report in outputs/review (needs Start everything)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": [
+                "backend/scripts/run_camus_loop.py",
+                "--patient", "${input:patient}", "--view", "${input:view}", "--structure", "${input:structure}",
+                "--report", "outputs/review"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Check: CAMUS loop through review and export",
+            "detail": "As above, then submit, correct, reject and re-propagate, accept, approve, export and check the ZIP (needs Start everything)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": [
+                "backend/scripts/run_camus_loop.py",
+                "--patient", "${input:patient}", "--view", "${input:view}", "--structure", "${input:structure}",
+                "--review", "--report", "outputs/review"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "Check: anchor proposal on CAMUS loops",
+            "detail": "Anchor proposal of 10 CAMUS loops through the API, checked against a reference; outputs/anchor_check (needs Start everything)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["backend/scripts/check_anchor_proposal.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Video: make CAMUS videos",
+            "detail": "MP4 (mp4v and H.264) of the 50 test patients, both views, at their original frame rate; outputs/videos",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/make_videos.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Video: evaluate against NIfTI",
+            "detail": "Decode and propagate every video and NIfTI loop through the inference service; outputs/video_eval (needs the inference service, ~25 min, resumes)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/evaluate_videos.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Video: package for the mentor",
+            "detail": "outputs/mentor_package and outputs/EchoWave_CAMUS_video_results.zip (private: CAMUS data)",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/package_mentor.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Report: professor evaluation",
+            "detail": "Validate full CAMUS test coverage and rebuild the report, demo script, JSON and WhatsApp summary from real outputs",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["services/inference/scripts/professor_report.py"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Build: backend",
+            "type": "shell",
+            "command": "dotnet",
+            "args": ["build", "backend/EchoWave.sln"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Test: Python",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["-m", "pytest"],
+            "group": "test",
+            "problemMatcher": []
+        },
+        {
+            "label": "Test: .NET",
+            "detail": "Database tests skip when PostgreSQL is not running",
+            "type": "shell",
+            "command": "dotnet",
+            "args": ["test", "backend/EchoWave.sln"],
+            "group": "test",
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Type check: Python",
+            "detail": "pyright, the engine behind Pylance, with the settings in pyproject.toml",
+            "type": "shell",
+            "command": "${command:python.interpreterPath}",
+            "args": ["-m", "pyright"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Test: everything",
+            "dependsOrder": "sequence",
+            "dependsOn": ["Type check: Python", "Test: Python", "Test: .NET"],
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        { "id": "patient", "type": "promptString", "description": "CAMUS patient (test split: patient0451 to patient0500)", "default": "patient0451" },
+        { "id": "view", "type": "pickString", "description": "View", "options": ["4CH", "2CH"], "default": "4CH" },
+        { "id": "structure", "type": "pickString", "description": "Structure", "options": ["LVCavity", "Myocardium", "LeftAtrium"], "default": "LVCavity" }
+    ]
+}

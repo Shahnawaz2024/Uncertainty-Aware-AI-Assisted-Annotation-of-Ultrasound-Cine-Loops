@@ -1,1 +1,0 @@
-"""Shared Workspace System package."""

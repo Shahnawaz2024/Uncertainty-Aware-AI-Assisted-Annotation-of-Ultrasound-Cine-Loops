@@ -1,0 +1,7 @@
+<Project>
+  <!-- Settings shared by every project in backend/. -->
+  <PropertyGroup>
+    <!-- Nullable warnings fail the build; other warnings stay warnings. -->
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

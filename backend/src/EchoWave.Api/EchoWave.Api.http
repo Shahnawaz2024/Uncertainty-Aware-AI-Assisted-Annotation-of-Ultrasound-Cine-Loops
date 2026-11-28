@@ -1,0 +1,264 @@
+# The first API slice, step by step (VS Code REST Client, Visual Studio or Rider).
+# Start the inference service and the API first (see README). The development passwords are in the API's user secrets:
+#   dotnet user-secrets list --project backend/src/EchoWave.Api
+# backend/scripts/run_camus_loop.py runs the same path in one go, including the anchor masks, and checks the results.
+
+@api = http://localhost:5278
+@managerPassword = paste-Seed:Passwords:Manager-here
+@annotatorPassword = paste-Seed:Passwords:Annotator-here
+
+### Sign in as the Manager
+# @name manager
+POST {{api}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "manager", "password": "{{managerPassword}}" }
+
+### Sign in as the Annotator
+# @name annotator
+POST {{api}}/api/auth/login
+Content-Type: application/json
+
+{ "username": "annotator", "password": "{{annotatorPassword}}" }
+
+### Is the model service ready? (Run propagation stays disabled until it is)
+GET {{api}}/api/propagation-service/status
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Create a dataset (Manager)
+# @name dataset
+POST {{api}}/api/datasets
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "name": "CAMUS 4CH Test {{$timestamp}}" }
+
+### Upload one CAMUS half-sequence; the inference service decodes the NIfTI (Manager)
+# @name loop
+POST {{api}}/api/datasets/{{dataset.response.body.id}}/cine-loops
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: multipart/form-data; boundary=EchoWaveBoundary
+
+--EchoWaveBoundary
+Content-Disposition: form-data; name="files"; filename="patient0451_4CH_half_sequence.nii.gz"
+Content-Type: application/gzip
+
+< ../../../data/camus/database_nifti/patient0451/patient0451_4CH_half_sequence.nii.gz
+--EchoWaveBoundary--
+
+### Or upload the same loop as a video (make_videos.py); the reply gives its frame rate, 55.4 (Manager)
+# @name videoLoop
+POST {{api}}/api/datasets/{{dataset.response.body.id}}/cine-loops
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: multipart/form-data; boundary=EchoWaveBoundary
+
+--EchoWaveBoundary
+Content-Disposition: form-data; name="files"; filename="patient0451_4CH.mp4"
+Content-Type: video/mp4
+
+< ../../../outputs/videos/patient0451_4CH.mp4
+--EchoWaveBoundary--
+
+### Accounts, sorted by username: annotator, manager, reviewer (Manager)
+# @name users
+GET {{api}}/api/users
+Authorization: Bearer {{manager.response.body.token}}
+
+### Create the task with the loop (Manager)
+# @name task
+POST {{api}}/api/tasks
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{
+  "datasetId": "{{dataset.response.body.id}}",
+  "name": "LV cavity",
+  "targetStructure": "LVCavity",
+  "annotationType": "Mask",
+  "annotatorId": "{{users.response.body.$[0].id}}",
+  "reviewerId": "{{users.response.body.$[2].id}}",
+  "loopIds": ["{{loop.response.body.id}}"]
+}
+
+### My tasks (Annotator)
+GET {{api}}/api/tasks
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Open the loop: Not started -> In progress (Annotator)
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/open
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Proposed anchors: each frame's change score and the first and last frames plus extras, within 20% (Annotator)
+# Saves nothing; the step below saves the anchors the Annotator keeps. 503 (E07) without the inference service.
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/anchor-proposal
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Anchors: the ED and ES frames, the first and the last (Annotator)
+PUT {{api}}/api/cine-loops/{{loop.response.body.id}}/anchors
+Authorization: Bearer {{annotator.response.body.token}}
+Content-Type: application/json
+
+{ "anchors": [0, 22] }
+
+### An anchor mask: an 8-bit PNG at frame size, 0 background and 255 structure (Annotator)
+# Point the line below at a mask file; run_camus_loop.py uploads the reference masks instead.
+PUT {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/0/mask
+Authorization: Bearer {{annotator.response.body.token}}
+Content-Type: image/png
+
+< ./path/to/frame-000-mask.png
+
+### Run propagation: 202 with the job (Annotator)
+# Idempotency-Key (optional; job start, submission, approval, export, decisions, returns): sending the same request
+# again with the same key returns the first response with "Idempotent-Replayed: true" and runs nothing twice.
+# @name job
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/propagation-jobs
+Authorization: Bearer {{annotator.response.body.token}}
+Idempotency-Key: propagate-{{loop.response.body.id}}-1
+
+### Job status; repeat until it is Succeeded
+GET {{api}}/api/propagation-jobs/{{job.response.body.id}}
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Every frame: anchor, current mask, U, A, R, flag and reason
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames
+Authorization: Bearer {{annotator.response.body.token}}
+
+### One frame's image and its mask (PNG)
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/mask
+Authorization: Bearer {{annotator.response.body.token}}
+
+### --- Review, approval and export (Milestone M5) -------------------------------------------------
+
+### The five completeness checks of the current set (screen 12)
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/completeness
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Submit: writes Submitted version v1; the loop becomes Under review (Annotator)
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/submissions
+Authorization: Bearer {{annotator.response.body.token}}
+Idempotency-Key: submit-{{loop.response.body.id}}-1
+
+### The review queue: pending frames lowest score first, progress "reviewed of toReview" (Expert Reviewer)
+# @name queue
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/review-queue
+Authorization: Bearer {{reviewer.response.body.token}}
+
+### Accept the lowest-scoring frame (Expert Reviewer)
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/{{queue.response.body.pending[0].index}}/decision
+Authorization: Bearer {{reviewer.response.body.token}}
+Content-Type: application/json
+
+{ "decision": "accept" }
+
+### Correct a frame: the mask is saved as a review revision of v1 (Expert Reviewer)
+# Point the file line at a mask PNG of frame size. PUT .../frames/5/mask with the PNG as body does the same.
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/5/decision
+Authorization: Bearer {{reviewer.response.body.token}}
+Content-Type: multipart/form-data; boundary=EchoWaveBoundary
+
+--EchoWaveBoundary
+Content-Disposition: form-data; name="decision"
+
+correct
+--EchoWaveBoundary
+Content-Disposition: form-data; name="mask"; filename="frame-005-mask.png"
+Content-Type: image/png
+
+< ./path/to/frame-005-mask.png
+--EchoWaveBoundary--
+
+### Reject a frame: 202 with the re-propagation job over the interval between the nearest trusted frames (Expert Reviewer)
+# @name rejection
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/decision
+Authorization: Bearer {{reviewer.response.body.token}}
+Content-Type: application/json
+
+{ "decision": "reject" }
+
+### Re-propagation status; then the rejected frame is back in the queue as Repropagated
+GET {{api}}/api/propagation-jobs/{{rejection.response.body.id}}
+Authorization: Bearer {{reviewer.response.body.token}}
+
+### Return the set with a reason of 10 to 1000 characters; corrections become anchors (Expert Reviewer)
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/returns
+Authorization: Bearer {{reviewer.response.body.token}}
+Content-Type: application/json
+
+{ "reason": "The ED anchor misses the apex; please redraw it." }
+
+### Read the reason, then reopen: Returned for correction -> In progress (Annotator)
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/returns
+Authorization: Bearer {{annotator.response.body.token}}
+
+###
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/open
+Authorization: Bearer {{annotator.response.body.token}}
+
+### Approve: writes Approved version vN+1 and locks the loop; 409 E10 lists failing checks (Expert Reviewer)
+POST {{api}}/api/cine-loops/{{loop.response.body.id}}/approval
+Authorization: Bearer {{reviewer.response.body.token}}
+
+### Version history, version 1's manifest and one of its masks (read-only)
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/versions
+Authorization: Bearer {{manager.response.body.token}}
+
+###
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/versions/1
+Authorization: Bearer {{manager.response.body.token}}
+
+###
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/versions/1/frames/10/mask
+Authorization: Bearer {{manager.response.body.token}}
+
+### The audit trail, and one frame's stored record with every revision
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/history
+Authorization: Bearer {{manager.response.body.token}}
+
+###
+GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/revisions
+Authorization: Bearer {{manager.response.body.token}}
+
+### Export the approved loop: 201 with the finished job (Manager or Expert Reviewer); also { "taskId": ... } or { "datasetId": ... }
+# @name export
+POST {{api}}/api/export-jobs
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "loopIds": ["{{loop.response.body.id}}"] }
+
+### The ZIP: manifest.json, masks/{loop}/{frame}.png, review_log.csv
+GET {{api}}/api/export-jobs/{{export.response.body.id}}/file
+Authorization: Bearer {{manager.response.body.token}}
+
+### --- Accounts (Milestone M6; Manager) ------------------------------------------------------------
+
+### Create an account with its role and first password (10 to 128 characters)
+# @name newUser
+POST {{api}}/api/users
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "username": "annotator2", "displayName": "Second Annotator", "role": "Annotator", "password": "change-me-0123" }
+
+### Change the role (only while the account holds no unfinished task) or the display name
+PATCH {{api}}/api/users/{{newUser.response.body.id}}
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "role": "ExpertReviewer" }
+
+### Suspend: no sign-in, tokens refused (E01); the reply lists the account's unfinished tasks
+POST {{api}}/api/users/{{newUser.response.body.id}}/suspend
+Authorization: Bearer {{manager.response.body.token}}
+
+### Reactivate
+POST {{api}}/api/users/{{newUser.response.body.id}}/reactivate
+Authorization: Bearer {{manager.response.body.token}}
+
+### Set a new password
+PUT {{api}}/api/users/{{newUser.response.body.id}}/password
+Authorization: Bearer {{manager.response.body.token}}
+Content-Type: application/json
+
+{ "password": "another-one-4567" }

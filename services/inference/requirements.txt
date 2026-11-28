@@ -1,0 +1,13 @@
+# Inference service. From the repo root, with .venv active:
+#   pip install -r services/inference/requirements.txt
+#   pip install -e . -e services/inference
+-r ../../requirements.txt
+fastapi==0.162.5
+uvicorn==0.54.0
+python-multipart==0.0.33
+# HTTP client for the CAMUS script and the FastAPI test client
+httpx2==2.16.0
+pytest==9.2.0
+# Type checking, the same engine as Pylance in VS Code: pyright
+pyright[nodejs]==1.1.414
+pyyaml==6.0.3
