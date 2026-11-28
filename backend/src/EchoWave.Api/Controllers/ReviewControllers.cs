@@ -130,9 +130,9 @@ public sealed class CineLoopReviewController(
     }
 }
 
-/// <summary>Export of approved sets (Manager, Expert Reviewer; UC-23).</summary>
+/// <summary>Export of approved sets (Manager only; Rev. 3 permission matrix).</summary>
 [Route("api/export-jobs")]
-[Authorize(Roles = "Manager,ExpertReviewer")]
+[Authorize(Roles = "Manager")]
 public sealed class ExportJobsController(AccountService accounts, ExportService exports) : ApiController(accounts)
 {
     /// <summary>Package approved loops: loopIds, or a taskId, or a datasetId. 201 with the finished job; 409 E10 for an unapproved loop.</summary>

@@ -182,11 +182,14 @@ public sealed class AccountService(IAppDbContext db, IPasswordService passwords,
     private static DomainException Duplicate(string username) =>
         new(ErrorCode.Validation, ErrorKind.Conflict, $"An account named \"{username}\" already exists.");
 
-    /// <summary>Creates a development account if it does not exist yet. Returns true when it was created.</summary>
+    /// <summary>Creates a development account or synchronizes its seeded password. Returns true when it was created.</summary>
     public async Task<bool> EnsureUserAsync(string username, string displayName, Role role, string password, CancellationToken ct)
     {
-        if (await db.Users.AnyAsync(u => u.Username == username, ct))
+        var existing = await db.Users.SingleOrDefaultAsync(u => u.Username == username, ct);
+        if (existing is not null)
         {
+            existing.ChangePasswordHash(passwords.Hash(password));
+            await db.SaveChangesAsync(ct);
             return false;
         }
 

@@ -60,15 +60,16 @@ public sealed class IdempotencyApiTests : ApiTestBase, IClassFixture<ApiFactory>
 
         // Export: one package; the same key with another body, or on another endpoint, is refused.
         var body = new { loopIds = new[] { s.LoopId } };
-        var export = await ReadAsync(await PostAsync(s.Reviewer, "/api/export-jobs", JsonContent.Create(body), "export-1"), HttpStatusCode.Created);
-        var exportAgain = await ReadAsync(await PostAsync(s.Reviewer, "/api/export-jobs", JsonContent.Create(body), "export-1"), HttpStatusCode.Created);
+        var export = await ReadAsync(await PostAsync(s.Manager, "/api/export-jobs", JsonContent.Create(body), "export-1"), HttpStatusCode.Created);
+        var exportAgain = await ReadAsync(await PostAsync(s.Manager, "/api/export-jobs", JsonContent.Create(body), "export-1"), HttpStatusCode.Created);
         Assert.Equal(export.GetProperty("id").GetGuid(), exportAgain.GetProperty("id").GetGuid());
-        var reviewerId = export.GetProperty("requestedBy").GetProperty("id").GetGuid();
-        Assert.Equal(1, await CountAsync(db => db.ExportJobs.CountAsync(j => j.RequestedBy == reviewerId)));
+        var managerId = export.GetProperty("requestedBy").GetProperty("id").GetGuid();
+        Assert.Equal(1, await CountAsync(db => db.ExportJobs.CountAsync(j => j.RequestedBy == managerId)));
         const string different = "This Idempotency-Key was used for a different request; use a new key for a new request.";
-        await AssertErrorAsync(await PostAsync(s.Reviewer, "/api/export-jobs", JsonContent.Create(new { taskId = s.TaskId }), "export-1"),
+        await AssertErrorAsync(await PostAsync(s.Manager, "/api/export-jobs", JsonContent.Create(new { taskId = s.TaskId }), "export-1"),
             HttpStatusCode.Conflict, "Validation", different);
-        await AssertErrorAsync(await PostAsync(s.Reviewer, "/api/export-jobs", JsonContent.Create(body), "approve-1"),
+        // Keys belong to one user, so "another endpoint" is checked with the reviewer's own approval key.
+        await AssertErrorAsync(await PostAsync(s.Reviewer, decision, JsonContent.Create(new { decision = "accept" }), "approve-1"),
             HttpStatusCode.Conflict, "Validation", different);
     }
 

@@ -343,8 +343,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         var name = (await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}"), HttpStatusCode.OK)).GetProperty("name").GetString()!;
 
         // Step 3: a loop that is not approved cannot be exported.
-        await AssertErrorAsync(await s.Reviewer.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } }), HttpStatusCode.Conflict, "E10",
-            $"Only approved cine loops can be exported; {name} is Under review.");
+        await AssertErrorAsync(await s.Reviewer.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } }), HttpStatusCode.Forbidden, "E02");
         await AssertErrorAsync(await s.Manager.PostAsJsonAsync("/api/export-jobs", new { datasetId = s.DatasetId }), HttpStatusCode.Conflict, "E10",
             "The dataset has no approved cine loop to export.");
 
@@ -353,12 +352,12 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         await ReadAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
 
         // Steps 1 and 2: export and open the package.
-        var created = await s.Reviewer.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } });
+        var created = await s.Manager.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } });
         var job = await ReadAsync(created, HttpStatusCode.Created);
         var jobId = job.GetProperty("id").GetGuid();
         Assert.Equal(($"/api/export-jobs/{jobId}", "Succeeded", "Loops", $"/api/export-jobs/{jobId}/file"), (created.Headers.Location!.ToString(),
             job.GetProperty("status").GetString(), job.GetProperty("scope").GetString(), job.GetProperty("fileUrl").GetString()));
-        var file = await s.Reviewer.GetAsync($"/api/export-jobs/{jobId}/file");
+        var file = await s.Manager.GetAsync($"/api/export-jobs/{jobId}/file");
         Assert.Equal(("application/zip", job.GetProperty("sizeBytes").GetInt64()), (file.Content.Headers.ContentType!.MediaType, file.Content.Headers.ContentLength!.Value));
 
         using var zip = new ZipArchive(new MemoryStream(await file.Content.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
@@ -388,7 +387,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.Equal(6, logActions.Count(a => a == "FrameAccepted"));
         Assert.Contains(log, line => line.Contains(",FrameCorrected,Expert Reviewer,", StringComparison.Ordinal) && line.Split(',')[4] == "2");
 
-        // A whole task, by the Manager; the Manager and the requester can open the job.
+        // A whole task, by the Manager; only Managers can create or open export jobs.
         var byTask = await ReadAsync(await s.Manager.PostAsJsonAsync("/api/export-jobs", new { taskId = s.TaskId }), HttpStatusCode.Created);
         Assert.Equal(("Task", s.LoopId), (byTask.GetProperty("scope").GetString(), byTask.GetProperty("loopIds")[0].GetGuid()));
         await ReadAsync(await s.Manager.GetAsync($"/api/export-jobs/{jobId}"), HttpStatusCode.OK);

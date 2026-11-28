@@ -26,11 +26,11 @@ public sealed class ExportService(IAppDbContext db, IArtifactStore store, TimePr
     /// <summary>
     /// Builds the package in the request and returns the finished job. Exactly one of the loops, a task or a dataset:
     /// named loops must all be approved; for a task or dataset its approved loops are exported (E10 if there are none).
-    /// The Manager may export anything; an Expert Reviewer only the loops of tasks they review.
+    /// Export is a Manager operation in the Rev. 3 permission matrix.
     /// </summary>
     public async Task<ExportJobView> CreateAsync(User actor, ExportRequest request, CancellationToken ct)
     {
-        Access.RequireRole(actor, Role.Manager, Role.ExpertReviewer);
+        Access.RequireRole(actor, Role.Manager);
         var (scope, scopeId, loops) = await ResolveAsync(actor, request, ct);
 
         var now = clock.GetUtcNow();
