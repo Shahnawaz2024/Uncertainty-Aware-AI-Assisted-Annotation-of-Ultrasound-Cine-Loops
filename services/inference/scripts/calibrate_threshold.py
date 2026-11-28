@@ -2,14 +2,16 @@
 
     python services/inference/scripts/calibrate_threshold.py
 
-For every half-sequence, the ED and ES reference masks are the anchors and each frame between them is segmented
-exactly as the inference service does it. Each propagated frame gets its true Dice and its score R. The U-Net has
-no agreement A, so R = 1 - U whatever the weight w; an empty mask gets R = 0. For each structure, the threshold is
+For every half-sequence, the ED and ES reference masks are the anchors. Use --temporal to evaluate
+anchor tracking and mask fusion as well as the default per-frame U-Net. Each propagated frame gets
+its true Dice and its score R. An empty mask gets R = 0. For each structure, the threshold is
 the lowest one that flags at least 90% of the frames whose true Dice is below 0.80 (NFR-AC-03), on the validation
 patients (401-450). It is then checked once on the test patients (451-500). Reported per structure: the rank
 correlation between R and Dice, the share of bad frames caught and the share of all frames sent to review.
 
-Writes outputs/calibration/frames.csv (one row per frame and structure) and outputs/calibration/summary.md.
+Writes outputs/calibration/frames.csv (one row per frame and structure) and outputs/calibration/summary.md
+(outputs/calibration_temporal with --temporal). Each patient's rows are also saved under patients/ in that folder as
+soon as the patient is done; running the same command again resumes from there (delete patients/ to start over).
 """
 
 import argparse
@@ -25,7 +27,9 @@ from scipy.stats import spearmanr
 from ultrasound import camus
 
 from echowave_inference.config import DEFAULT_MODEL_PATH, REPO_ROOT
-from echowave_inference.engine import STRUCTURE_LABELS, UNetEngine, resolve_device
+from echowave_inference.engine import STRUCTURE_LABELS, UNET_CLASSES, UNetEngine, resolve_device
+from echowave_inference.quality import contour_uncertainty
+from echowave_inference.temporal import bidirectional_masks, fuse_masks
 
 DEFAULT_ROOT = REPO_ROOT / "data" / "camus" / "database_nifti"
 DEFAULT_OUT = REPO_ROOT / "outputs" / "calibration"
@@ -39,31 +43,84 @@ def dice(a: np.ndarray, b: np.ndarray) -> float:
     return 1.0 if total == 0 else 2.0 * int(np.logical_and(a, b).sum()) / total
 
 
-def score_split(engine: UNetEngine, split: str, root: Path, limit: int | None = None) -> list[dict]:
-    """One row per propagated frame and structure: true Dice, U and R."""
+FIELDS = ["split", "patient", "view", "frame", "structure", "dice", "uncertainty", "agreement", "score"]
+
+
+def read_rows(path: Path) -> list[dict]:
+    """Rows saved by write_rows, with numbers and empty values (None) restored."""
+    def number(value: str) -> float | None:
+        return None if value == "" else float(value)
+
+    with open(path, newline="") as file:
+        return [{**row, "frame": int(row["frame"]), "dice": float(row["dice"]), "uncertainty": number(row["uncertainty"]),
+                 "agreement": number(row["agreement"]), "score": number(row["score"])} for row in csv.DictReader(file)]
+
+
+def write_rows(path: Path, rows: list[dict]) -> None:
+    """Writes under a temporary name and renames, so an interrupted run never leaves half a file."""
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    temporary.replace(path)
+
+
+def score_split(engine: UNetEngine, split: str, root: Path, limit: int | None = None, temporal: bool = False,
+                cache: Path | None = None) -> list[dict]:
+    """One row per propagated frame and structure: true Dice, U and R.
+
+    With a cache folder, each patient's rows are saved there when the patient is done, and a patient already saved
+    is read back instead of scored again, so an interrupted run resumes where it stopped."""
     rows = []
     patients = camus.split_patients(split)[:limit]
     started = time.perf_counter()
     for number, patient in enumerate(patients, 1):
+        saved = None if cache is None else cache / f"{split}_{patient}.csv"
+        if saved is not None and saved.exists():
+            rows += read_rows(saved)
+            print(f"{split}: {number}/{len(patients)} patients (saved earlier)", flush=True)
+            continue
+        patient_rows = []
         for view in camus.VIEWS:
             frames, reference = camus.load_sequence(patient, view, root)
             if reference is None:
                 continue
             info = camus.read_info(patient, view, root)
             ed, es = int(info["ED"]) - 1, int(info["ES"]) - 1
-            for index in range(min(ed, es) + 1, max(ed, es)):
+            start, end = sorted((ed, es))
+            tracks = {}
+            if temporal:
+                images = list(frames[start:end + 1])
+                tracks = {
+                    label: bidirectional_masks(images, {
+                        0: (reference[start] == label).astype(np.uint8),
+                        end - start: (reference[end] == label).astype(np.uint8),
+                    })
+                    for label in STRUCTURE_LABELS.values()
+                }
+            for index in range(start + 1, end):
                 results = engine.segment_all(frames[index], STRUCTURE_LABELS.values())
                 for structure, label in STRUCTURE_LABELS.items():
                     segmentation = results[label]
-                    u = segmentation.uncertainty
-                    if not segmentation.mask.any():
+                    mask, u, agreement = segmentation.mask, segmentation.uncertainty, None
+                    if temporal:
+                        mask, agreement = fuse_masks(*tracks[label][index - start], mask)
+                        if segmentation.entropy is not None:
+                            u = contour_uncertainty(segmentation.entropy, mask, UNET_CLASSES)
+                    if not mask.any():
                         r: float | None = 0.0  # an empty mask always gets R = 0
+                    elif u is not None and agreement is not None:
+                        r = round((1 - u + agreement) / 2, 6)
                     else:
-                        r = None if u is None else 1.0 - u  # no U and no A: no score, always flagged
-                    rows.append({
+                        r = agreement if u is None else round(1 - u, 6)
+                    patient_rows.append({
                         "split": split, "patient": patient, "view": view, "frame": index, "structure": structure,
-                        "dice": dice(segmentation.mask, reference[index] == label), "uncertainty": u, "score": r,
+                        "dice": dice(mask, reference[index] == label), "uncertainty": u, "agreement": agreement, "score": r,
                     })
+        if saved is not None:
+            write_rows(saved, patient_rows)
+        rows += patient_rows
         print(f"{split}: {number}/{len(patients)} patients, {time.perf_counter() - started:.0f} s", flush=True)
     return rows
 
@@ -78,7 +135,7 @@ def calibrate(rows: list[dict]) -> float | None:
     if not bad:
         return None
     kth = bad[math.ceil(CATCH * len(bad)) - 1]  # this many bad frames must score below the threshold
-    return min(0.999, max(0.001, math.floor(kth * 1000) / 1000 + 0.001))
+    return 0.001 if kth == -math.inf else min(0.999, max(0.001, math.floor(kth * 1000) / 1000 + 0.001))
 
 
 def describe(rows: list[dict], threshold: float | None) -> dict:
@@ -130,27 +187,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="CAMUS database_nifti folder")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL_PATH)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--temporal", action="store_true", help="evaluate anchor tracking and mask fusion")
     parser.add_argument("--mc-samples", type=int, default=10)
     parser.add_argument("--skip-test", action="store_true", help="calibrate on validation only")
     parser.add_argument("--limit", type=int, help="use only the first N patients of each split (a quick check)")
     args = parser.parse_args()
+    args.out = args.out or (DEFAULT_OUT.with_name("calibration_temporal") if args.temporal else DEFAULT_OUT)
 
     engine = UNetEngine(args.model, "camus-unet", resolve_device("auto"), mc_samples=args.mc_samples, seed=0)
     print(f"model {engine.model_version} on {engine.device}", flush=True)
-    rows = score_split(engine, "val", args.root, args.limit)
+    # Saved per patient, so a rerun with the same --out resumes; --limit runs are quick checks and keep no cache.
+    cache = None if args.limit else args.out / "patients"
+    if cache is not None:
+        cache.mkdir(parents=True, exist_ok=True)
+    rows = score_split(engine, "val", args.root, args.limit, args.temporal, cache)
     if not args.skip_test:
-        rows += score_split(engine, "test", args.root, args.limit)
+        rows += score_split(engine, "test", args.root, args.limit, args.temporal, cache)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    with open(args.out / "frames.csv", "w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    write_rows(args.out / "frames.csv", rows)
 
     thresholds = {s: calibrate([r for r in rows if r["split"] == "val" and r["structure"] == s]) for s in STRUCTURE_LABELS}
     lines = [f"# Reliability threshold calibration (LLD 3.2), model {engine.model_version}", "",
-             "R = 1 - U (U-Net: no agreement A, so the weight w has no effect). A frame is bad when its true Dice is "
+             ("Temporal fusion: R = (1 - U + A) / 2 when both signals are available. " if args.temporal
+              else "Independent U-Net: R = 1 - U when U is available. ")
+             + "A frame is bad when its true Dice is "
              f"below {BAD_DICE:.2f}; the threshold is the lowest that flags at least {CATCH:.0%} of the bad validation frames.",
              ""]
     for split, title in (("val", "Validation patients 401-450 (calibration)"), ("test", "Test patients 451-500 (check)")):

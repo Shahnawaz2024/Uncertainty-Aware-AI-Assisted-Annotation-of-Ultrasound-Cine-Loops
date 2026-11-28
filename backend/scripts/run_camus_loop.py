@@ -13,22 +13,22 @@ every frame's stored mask, U, R and flag, and prints each frame's Dice against t
 With --report DIR it also writes a review report (outlines of every frame, a score chart and report.md) that
 VS Code opens as a preview.
 
-With --review it goes on as Annotator and Expert Reviewer (Milestone M5): submits version 1, corrects the frame with
-the lowest Dice with its reference mask, rejects the lowest-scoring frame and waits for the re-propagation, accepts
-the rest, approves version 2, exports the loop and checks the ZIP (one mask per frame, manifest.json,
-review_log.csv). With --report the ZIP is saved in the report folder.
+With --review --report DIR the script submits version 1 and prompts an independent reviewer for each decision
+in the API queue's order. It then approves, exports, and scores the exact same non-anchor frame indices.
 
 Passwords come from ECHOWAVE_MANAGER_PASSWORD, ECHOWAVE_ANNOTATOR_PASSWORD and ECHOWAVE_REVIEWER_PASSWORD, or from
 the API's user secrets (Seed:Passwords:Manager, :Annotator and :Reviewer). Exits with 1 if a check fails.
 """
 
 import argparse
+import csv
 import io
 import json
 import os
 import re
 import sys
 import time
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -46,6 +46,7 @@ from ultrasound import camus
 REPO_ROOT = Path(__file__).resolve().parents[2]
 API_PROJECT = REPO_ROOT / "backend" / "src" / "EchoWave.Api" / "EchoWave.Api.csproj"
 LABELS = {"LVCavity": 1, "Myocardium": 2, "LeftAtrium": 3}
+WEIGHT = 0.0  # the backend's Reliability.StartingWeight (DECISIONS 33): R = A when both U and A exist
 
 
 def user_secret(key: str) -> str | None:
@@ -53,8 +54,11 @@ def user_secret(key: str) -> str | None:
     match = re.search(r"<UserSecretsId>(.+?)</UserSecretsId>", API_PROJECT.read_text())
     if not match:
         return None
-    path = Path.home() / ".microsoft" / "usersecrets" / match.group(1) / "secrets.json"
-    return json.loads(path.read_text()).get(key) if path.is_file() else None
+    root = (Path(os.environ["APPDATA"]) / "Microsoft" / "UserSecrets"
+            if os.name == "nt" and os.environ.get("APPDATA")
+            else Path.home() / ".microsoft" / "usersecrets")
+    path = root / match.group(1) / "secrets.json"
+    return json.loads(path.read_text(encoding="utf-8-sig")).get(key) if path.is_file() else None
 
 
 def password(role: str) -> str:
@@ -99,8 +103,19 @@ def main() -> None:
     parser.add_argument("--report", type=Path, help="write a review report (images, chart, report.md) under this folder")
     parser.add_argument("--video", nargs="?", const="", metavar="FILE",
                         help="upload a video instead of the NIfTI: outputs/videos/<patient>_<view>.mp4 (make_videos.py) or FILE")
-    parser.add_argument("--review", action="store_true", help="then submit, review (correct, reject, accept), approve and export")
+    parser.add_argument("--review", action="store_true", help="run interactive queue-ordered review on the held-out test split")
+    parser.add_argument("--threshold", type=float, help="preselected validation threshold for the target structure")
+    parser.add_argument("--summarize-review", type=Path, metavar="DIR", help="summarize a complete 20-patient paired review study")
     args = parser.parse_args()
+    if args.summarize_review is not None:
+        summarize_review(args.summarize_review)
+        return
+    if args.threshold is not None and not 0 < args.threshold < 1:
+        parser.error("--threshold must be between 0 and 1")
+    if args.review and (args.report is None or args.threshold is None or args.patient not in camus.split_patients("test")):
+        parser.error("--review requires --report, a validation-selected --threshold and a held-out CAMUS test patient")
+    if args.review and (run_folder(args) / "paired_review.csv").exists():
+        parser.error("A completed review already exists in this report folder. Choose a separate output for another run.")
 
     if args.video is None:
         upload, content_type = args.root / args.patient / f"{args.patient}_{args.view}_half_sequence.nii.gz", "application/gzip"
@@ -141,6 +156,7 @@ def main() -> None:
     task = check(manager.post("/api/tasks", json={
         "datasetId": dataset["id"], "name": f"{args.structure} {args.patient} {args.view}", "targetStructure": args.structure,
         "annotationType": "Mask", "annotatorId": users["annotator"], "reviewerId": users["reviewer"], "loopIds": [loop["id"]],
+        "thresholdOverride": args.threshold,
     }), 201)
     threshold = task["effectiveThreshold"]
 
@@ -163,7 +179,8 @@ def main() -> None:
     if job["status"] != "Succeeded":
         failures.append(f"the job ended {job['status']}: {job['intervals']}")
     frames = check(annotator.get(f"{loop_url}/frames"), 200)
-    print(f"\n{'frame':>5}  {'kind':<6}  {'origin':<10}  {'Dice':>5}  {'U':>5}  {'R':>5}  {'flag':<4}  reason")
+    if not args.review:
+        print(f"\n{'frame':>5}  {'kind':<6}  {'origin':<10}  {'Dice':>5}  {'U':>5}  {'R':>5}  {'flag':<4}  reason")
     scores = []
     rows: list[dict[str, Any]] = []
     for frame in frames:
@@ -177,31 +194,36 @@ def main() -> None:
         origin = frame["mask"]["origin"]
         result = frame["result"] or {}
         rows.append({"index": index, "anchor": frame["isAnchor"], "origin": origin, "dice": score, "mask": mask,
+                     "agreement": result.get("agreement"),
                      "u": result.get("uncertainty"), "r": result.get("score"), "flagged": result.get("isFlagged"),
                      "reason": result.get("flagReason")})
         if frame["isAnchor"]:
             if origin != "Manual" or score != 1.0:
                 failures.append(f"anchor {index} changed: {origin}, Dice {score:.3f}")
-            print(f"{index:>5}  {'anchor':<6}  {origin:<10}  {score:5.3f}  {'-':>5}  {'-':>5}  {'-':<4}  -")
+            if not args.review:
+                print(f"{index:>5}  {'anchor':<6}  {origin:<10}  {score:5.3f}  {'-':>5}  {'-':>5}  {'-':<4}  -")
             continue
         scores.append(score)
         if origin != "Propagated" or not result:
             failures.append(f"frame {index}: {origin} without a result")
             continue
-        u, r = result["uncertainty"], result["score"]
-        if u is not None and abs(r - (1 - u)) > 1e-6:
-            failures.append(f"frame {index}: R = {r} but 1 - U = {1 - u}")
-        if result["isFlagged"] != (r < threshold):
+        u, a, r = result["uncertainty"], result["agreement"], result["score"]
+        expected = 0.0 if not mask.any() else a if u is None else 1 - u if a is None else \
+            WEIGHT * (1 - u) + (1 - WEIGHT) * a
+        if (r is None) != (expected is None) or (r is not None and expected is not None and abs(r - expected) > 1e-6):
+            failures.append(f"frame {index}: R = {r}, expected {expected} from U = {u}, A = {a}")
+        if result["isFlagged"] != (r is None or r < threshold):
             failures.append(f"frame {index}: flag {result['isFlagged']} for R = {r} at threshold {threshold}")
-        if result["agreement"] is not None or result["flagReason"] not in ("AgreementUnavailable", "EmptyMask"):
-            failures.append(f"frame {index}: agreement {result['agreement']}, reason {result['flagReason']}")
         u_text = "-" if u is None else f"{u:5.3f}"
-        print(f"{index:>5}  {'prop':<6}  {origin:<10}  {score:5.3f}  {u_text:>5}  {r:5.3f}  {'yes' if result['isFlagged'] else 'no':<4}  {result['flagReason']}")
+        r_text = "-" if r is None else f"{r:5.3f}"
+        if not args.review:
+            print(f"{index:>5}  {'prop':<6}  {origin:<10}  {score:5.3f}  {u_text:>5}  {r_text:>5}  {'yes' if result['isFlagged'] else 'no':<4}  {result['flagReason']}")
 
-    print(f"\nmean Dice of the {len(scores)} propagated frames: {np.mean(scores):.3f}; threshold {threshold:.2f}")
+    if not args.review:
+        print(f"\nmean Dice of the {len(scores)} propagated frames: {np.mean(scores):.3f}; threshold {threshold:.2f}")
     if args.review and not failures:
-        review_and_export(args, manager, annotator, loop, rows, truth, failures)
-    if args.report:
+        review_and_export(args, manager, annotator, loop, rows, truth, status, threshold, failures)
+    if args.report and not failures:
         uploaded = upload.name + ("" if loop["frameRate"] is None else f", {loop['frameRate']} fps")
         context = {"args": args, "status": status, "job": job, "seconds": job_seconds, "threshold": threshold, "failures": failures,
                    "upload": uploaded}
@@ -210,7 +232,7 @@ def main() -> None:
     if failures:
         print("\nFAILED:\n  " + "\n  ".join(failures))
         sys.exit(1)
-    print("all checks passed: anchors unchanged, every other frame has a propagated mask with U, R = 1 - U, flag and reason"
+    print("all checks passed: anchors unchanged, every other frame has a propagated mask and verified reliability and flag"
           + ("; the review, approval and export checks too" if args.review else ""))
 
 
@@ -221,8 +243,91 @@ def wait(client: httpx2.Client, job: dict[str, Any]) -> dict[str, Any]:
     return job
 
 
+def run_folder(args: argparse.Namespace) -> Path:
+    source = "_video" if args.video is not None else ""
+    return args.report / f"{args.patient}_{args.view}_{args.structure}{source}"
+
+
+def summarize_review(root: Path) -> None:
+    """Require full coverage of the predeclared cohort before reporting review impact."""
+    patients = camus.split_patients("test")[20:40]
+    expected = {(patient, view, s) for patient in patients for view in camus.VIEWS for s in LABELS}
+    groups = {}
+    models = set()
+    cutoffs: dict[str, set[float]] = {s: set() for s in LABELS}
+    for path in sorted(root.rglob("paired_review.csv")):
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        sources = {(row["patient"], row["view"], row["structure"]) for row in rows}
+        indices = {int(row["frame"]) for row in rows}
+        if len(sources) != 1 or len(indices) != len(rows):
+            raise SystemExit(f"Invalid or duplicate paired rows in {path}")
+        source = sources.pop()
+        if source not in expected or source in groups:
+            raise SystemExit(f"Unexpected or duplicate run {source} in {path}")
+        if not path.with_name("review_actions.csv").is_file() or not path.with_name("export.zip").is_file():
+            raise SystemExit(f"Missing review evidence for {path}")
+        if any(row["initial_agreement"] == "" for row in rows):
+            raise SystemExit(f"Missing temporal agreement in {path}")
+        models.update((row["model"], row["model_version"]) for row in rows)
+        cutoffs[source[2]].update(float(row["threshold"]) for row in rows)
+        groups[source] = np.array([(float(row["before_dice"]), float(row["after_dice"])) for row in rows])
+    missing = expected - groups.keys()
+    if missing:
+        raise SystemExit(f"Study incomplete: {len(groups)}/{len(expected)} runs. First missing runs: {sorted(missing)[:5]}")
+    if len(models) != 1 or any(len(values) != 1 for values in cutoffs.values()):
+        raise SystemExit("The completed study must use one checkpoint and a fixed threshold per structure.")
+    paired = np.concatenate(list(groups.values()))
+    patient_deltas = []
+    for patient in patients:
+        before, after = np.concatenate([values for key, values in groups.items() if key[0] == patient]).mean(axis=0)
+        patient_deltas.append(float(after - before))
+    print(json.dumps({
+        "patients": len(patients), "runs": len(groups), "paired_non_anchor_frames": len(paired),
+        "model": list(models)[0], "thresholds": {s: next(iter(values)) for s, values in cutoffs.items()},
+        "frame_weighted_before": float(paired[:, 0].mean()), "frame_weighted_after": float(paired[:, 1].mean()),
+        "mean_patient_delta": float(np.mean(patient_deltas)),
+    }, indent=2))
+
+
+def review_pending(reviewer: httpx2.Client, loop_url: str) -> list[dict[str, Any]]:
+    """Show the queue head's image and current mask. Reference masks and Dice stay out of this step."""
+    actions = []
+    rejected = set()
+    with tempfile.TemporaryDirectory(prefix="echowave-review-") as folder:
+        while pending := check(reviewer.get(f"{loop_url}/review-queue"), 200)["pending"]:
+            frame = pending[0]
+            index = frame["index"]
+            url = f"{loop_url}/frames/{index}"
+            prefix = f"step-{len(actions) + 1:03d}-frame-{index:03d}"
+            for kind in ("image", "mask"):
+                response = reviewer.get(f"{url}/{kind}")
+                response.raise_for_status()
+                (Path(folder) / f"{prefix}-{kind}.png").write_bytes(response.content)
+            print(f"Queue head frame {index}, R={frame['score']}. Open {prefix}-image.png and {prefix}-mask.png in {folder}.")
+            while True:
+                action = input("Accept [a], correct with your binary PNG [c], or reject and re-propagate [r]: ").strip().lower()
+                if action in ("a", "c") or (action == "r" and index not in rejected):
+                    break
+                print("Choose a listed action. A previously rejected frame must be accepted or corrected.")
+            if action == "c":
+                correction = Path(input("Path to reviewer-created mask PNG: ").strip().strip('"'))
+                form = {"decision": (None, "correct"), "mask": ("mask.png", correction.read_bytes(), "image/png")}
+                check(reviewer.post(f"{url}/decision", files=form), 200)
+            elif action == "r":
+                job = wait(reviewer, check(reviewer.post(f"{url}/decision", json={"decision": "reject"}), 202))
+                if job["status"] != "Succeeded":
+                    raise SystemExit(f"Re-propagation failed for frame {index}: {job['intervals']}")
+                rejected.add(index)
+            else:
+                check(reviewer.post(f"{url}/decision", json={"decision": "accept"}), 200)
+            actions.append({"step": len(actions) + 1, "frame": index, "reliability": frame["score"], "action": action})
+    return actions
+
+
 def review_and_export(args: argparse.Namespace, manager: httpx2.Client, annotator: httpx2.Client, loop: dict[str, Any],
-                      rows: list[dict[str, Any]], truth: np.ndarray, failures: list[str]) -> None:
+                      rows: list[dict[str, Any]], truth: np.ndarray, model: dict[str, Any],
+                      threshold: float, failures: list[str]) -> None:
     """Milestone M5 on real data: submit, correct, reject and re-propagate, accept, approve, export, check the ZIP."""
     reviewer = sign_in(args.url, "reviewer", "Reviewer")
     loop_url = f"/api/cine-loops/{loop['id']}"
@@ -232,35 +337,7 @@ def review_and_export(args: argparse.Namespace, manager: httpx2.Client, annotato
     queue = check(reviewer.get(f"{loop_url}/review-queue"), 200)
     print(f"  queue: {queue['toReview']} to review, lowest score first {[f['index'] for f in queue['pending']][:8]}...")
 
-    # Correct the frame with the lowest Dice with its reference mask: an expert's correction.
-    worst = min((row for row in rows if not row["anchor"]), key=lambda row: row["dice"])
-    form = {"decision": (None, "correct"), "mask": ("mask.png", png(truth[worst["index"]]), "image/png")}
-    corrected = check(reviewer.post(f"{loop_url}/frames/{worst['index']}/decision", files=form), 200)
-    print(f"  corrected frame {worst['index']} (Dice {worst['dice']:.3f}) with the reference: revision {corrected['revisionNo']}")
-
-    # Reject the lowest-scoring frame still pending; only the frames between its nearest trusted frames change.
-    before = {f["index"]: f for f in check(reviewer.get(f"{loop_url}/review-queue"), 200)["frames"]}
-    rejected = next(f["index"] for f in check(reviewer.get(f"{loop_url}/review-queue"), 200)["pending"])
-    started = time.perf_counter()
-    job = wait(reviewer, check(reviewer.post(f"{loop_url}/frames/{rejected}/decision", json={"decision": "reject"}), 202))
-    start, end = job["intervals"][0]["start"], job["intervals"][0]["end"]
-    print(f"  rejected frame {rejected}: re-propagated frames {start}-{end}, job {job['status']} in {time.perf_counter() - started:.1f} s")
-    if job["status"] != "Succeeded":
-        failures.append(f"the re-propagation ended {job['status']}: {job['intervals']}")
-        return
-    after = check(reviewer.get(f"{loop_url}/review-queue"), 200)
-    for frame in after["frames"]:
-        index = frame["index"]
-        inside = start < index < end
-        if inside and frame["scope"] != "Review":
-            failures.append(f"frame {index} inside {start}-{end} was not regenerated")
-        if not inside and index != rejected and frame != before[index]:
-            failures.append(f"frame {index} outside {start}-{end} changed")
-    if next(f for f in after["frames"] if f["index"] == rejected)["decision"] != "Repropagated":
-        failures.append(f"frame {rejected} is not marked Re-propagated")
-
-    for frame in after["pending"]:
-        check(reviewer.post(f"{loop_url}/frames/{frame['index']}/decision", json={"decision": "accept"}), 200)
+    actions = review_pending(reviewer, loop_url)
     completeness = check(reviewer.get(f"{loop_url}/completeness"), 200)
     if not completeness["canApprove"]:
         failures.append(f"approval blocked: {[c['message'] for c in completeness['checks'] if c['status'] == 'Failed']}")
@@ -274,28 +351,43 @@ def review_and_export(args: argparse.Namespace, manager: httpx2.Client, annotato
     # Export and open the package.
     export = check(manager.post("/api/export-jobs", json={"loopIds": [loop["id"]]}), 201)
     response = manager.get(export["fileUrl"])
-    archive = zipfile.ZipFile(io.BytesIO(response.content))
-    names = archive.namelist()
-    manifest = json.loads(archive.read("manifest.json"))
-    exported = manifest["loops"][0]["frames"]
-    masks = sorted(n for n in names if n.startswith("masks/"))
-    log = archive.read("review_log.csv").decode().splitlines()
-    dices = []
-    for frame in exported:
-        mask = cv2.imdecode(np.frombuffer(archive.read(frame["mask"]), np.uint8), cv2.IMREAD_UNCHANGED) == 255
-        dices.append(dice(mask, truth[frame["index"]]))
-    fixed = exported[worst["index"]]
-    print(f"  export {export['status']}: {len(response.content) / 1024:.0f} KB, {len(masks)} masks, manifest of {len(exported)} frames, "
-          f"review_log.csv with {len(log) - 1} rows; mean Dice of the exported masks {np.mean(dices):.3f}")
-    if len(masks) != loop["frameCount"] or len(exported) != loop["frameCount"] or {"manifest.json", "review_log.csv"} - set(names):
-        failures.append(f"the ZIP holds {len(masks)} masks and {sorted(set(names) - set(masks))}")
-    if fixed["origin"] != "ExpertCorrected" or fixed["decision"] != "Corrected" or dices[worst["index"]] != 1.0:
-        failures.append(f"exported frame {worst['index']}: {fixed['origin']}, {fixed['decision']}, Dice {dices[worst['index']]:.3f}")
-    if args.report:
-        folder = args.report / (f"{args.patient}_{args.view}_{args.structure}" + ("_video" if args.video is not None else ""))
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "export.zip").write_bytes(response.content)
-        print(f"  saved {folder / 'export.zip'}")
+    response.raise_for_status()
+    initial = {row["index"]: row for row in rows if not row["anchor"]}
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))["loops"][0]
+        archive.getinfo("review_log.csv")
+        final = {frame["index"]: frame for frame in manifest["frames"] if not frame["isAnchor"]}
+        if (export["status"] != "Succeeded" or manifest["approvedVersion"] != v2["number"]
+                or len(manifest["frames"]) != loop["frameCount"] or initial.keys() != final.keys() or not initial):
+            failures.append("The approved export does not match the submitted non-anchor frame indices.")
+            return
+        paired = []
+        for index, row in sorted(initial.items()):
+            mask = cv2.imdecode(np.frombuffer(archive.read(final[index]["mask"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+            if mask is None or mask.shape != truth[index].shape:
+                failures.append(f"Invalid exported mask at frame {index}.")
+                return
+            paired.append({
+                "patient": args.patient, "view": args.view, "structure": args.structure,
+                "loop_id": loop["id"], "submitted_version": v1["number"], "approved_version": v2["number"],
+                "model": model["modelId"], "model_version": model["modelVersion"], "threshold": threshold,
+                "frame": index, "initial_reliability": row["r"], "initial_flagged": row["flagged"],
+                "initial_agreement": row["agreement"],
+                "before_dice": row["dice"], "after_dice": dice(mask == 255, truth[index]),
+            })
+    folder = run_folder(args)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "export.zip").write_bytes(response.content)
+    with (folder / "review_actions.csv").open("w", newline="", encoding="utf-8") as output:
+        writer = csv.DictWriter(output, fieldnames=["step", "frame", "reliability", "action"])
+        writer.writeheader()
+        writer.writerows(actions)
+    with (folder / "paired_review.csv").open("w", newline="", encoding="utf-8") as output:
+        writer = csv.DictWriter(output, fieldnames=list(paired[0]))
+        writer.writeheader()
+        writer.writerows(paired)
+    print(f"  export succeeded. Mean Dice on {len(paired)} paired non-anchor frames: "
+          f"{np.mean([row['before_dice'] for row in paired]):.4f} to {np.mean([row['after_dice'] for row in paired]):.4f}")
 
 
 STRUCTURE_NAMES = {"LVCavity": "LV cavity", "Myocardium": "myocardium", "LeftAtrium": "left atrium"}
@@ -351,7 +443,7 @@ def write_report(root: Path, context: dict[str, Any], rows: list[dict[str, Any]]
     figure, axis = plt.subplots(figsize=(9, 3.6))
     frames = [row["index"] for row in propagated]
     axis.plot(frames, [row["dice"] for row in propagated], "o-", label="Dice against the reference")
-    axis.plot(frames, [row["r"] for row in propagated], "s-", label="Reliability R = 1 - U")
+    axis.plot(frames, [row["r"] for row in propagated], "s-", label="Reliability R")
     axis.axhline(threshold, color="grey", linestyle="--", label=f"threshold {threshold:.2f} (flag below)")
     for row in rows:
         if row["anchor"]:

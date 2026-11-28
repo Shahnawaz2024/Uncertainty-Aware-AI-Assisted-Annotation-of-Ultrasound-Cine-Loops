@@ -12,11 +12,23 @@ public class ReliabilityTests
     [Fact]
     public void QA01_uncertainty_and_agreement_give_the_weighted_score()
     {
-        var assessment = Reliability.Assess(uncertainty: 0.10, agreement: 0.66, emptyMask: false, Threshold);
+        var assessment = Reliability.Assess(uncertainty: 0.10, agreement: 0.66, emptyMask: false, Threshold, Reliability.LldWeight);
 
         AssertScore(0.78, assessment.Score); // 0.5 x 0.90 + 0.5 x 0.66
         Assert.True(assessment.IsFlagged);
         Assert.Equal(FlagReason.LowAgreement, assessment.Reason); // A = 0.66 is weaker than 1 - U = 0.90
+    }
+
+    [Fact]
+    public void The_calibrated_default_weight_scores_by_agreement_alone()
+    {
+        Assert.Equal(0.0, Reliability.StartingWeight); // DECISIONS 33
+        var assessment = Reliability.Assess(uncertainty: 0.40, agreement: 0.75, emptyMask: false, Threshold);
+
+        AssertScore(0.75, assessment.Score); // R = A; U = 0.40 does not lower it
+        Assert.True(assessment.IsFlagged);
+        Assert.Equal(FlagReason.LowAgreement, assessment.Reason); // U is not part of R, so it is never the reason
+        Assert.False(Reliability.Assess(uncertainty: 0.40, agreement: 0.85, emptyMask: false, Threshold).IsFlagged);
     }
 
     [Fact]
@@ -86,7 +98,7 @@ public class ReliabilityTests
     [InlineData(0.30, 0.70, FlagReason.HighUncertainty)] // a tie counts as uncertainty
     public void QA02_a_flagged_frame_names_the_weaker_part(double uncertainty, double agreement, FlagReason reason)
     {
-        var assessment = Reliability.Assess(uncertainty, agreement, emptyMask: false, Threshold);
+        var assessment = Reliability.Assess(uncertainty, agreement, emptyMask: false, Threshold, Reliability.LldWeight);
 
         Assert.True(assessment.IsFlagged);
         Assert.Equal(reason, assessment.Reason);
@@ -106,6 +118,7 @@ public class ReliabilityTests
     {
         AssertScore(0.90, Reliability.Score(0.10, 0.66, emptyMask: false, weight: 1));
         AssertScore(0.66, Reliability.Score(0.10, 0.66, emptyMask: false, weight: 0));
+        Assert.Equal(FlagReason.HighUncertainty, Reliability.Assess(0.30, 0.50, emptyMask: false, Threshold, weight: 1).Reason);
     }
 
     [Theory]

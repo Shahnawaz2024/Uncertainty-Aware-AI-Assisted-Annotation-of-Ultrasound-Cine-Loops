@@ -6,8 +6,15 @@ public readonly record struct FrameAssessment(double? Score, bool IsFlagged, Fla
 /// <summary>The reliability score R and the flag rule of LLD 3.2.</summary>
 public static class Reliability
 {
-    /// <summary>The starting weight w of uncertainty against agreement.</summary>
-    public const double StartingWeight = 0.5;
+    /// <summary>
+    /// The weight w of uncertainty against agreement. LLD 3.2 starts at 0.5; the anchor-tracking calibration on CAMUS
+    /// validation patients 401-450 chose 0 (R = A when A exists), because every share given to U made R rank frames
+    /// worse (DECISIONS 33). U still scores frames without an agreement value.
+    /// </summary>
+    public const double StartingWeight = 0.0;
+
+    /// <summary>The weight LLD 3.2 starts from, kept for its worked examples (TC-EW-QA01).</summary>
+    public const double LldWeight = 0.5;
 
     /// <summary>The starting threshold. A dataset stores one per structure, and a task may override it.</summary>
     public const double StartingThreshold = 0.80;
@@ -43,7 +50,8 @@ public static class Reliability
     /// <summary>
     /// Score, flag and reason. A missing part of the score is named whether or not the frame is flagged
     /// (TC-EW-QA01 shows "Agreement unavailable" next to R = 0.90). With both parts, a flagged frame's reason
-    /// is the weaker part (a tie counts as high uncertainty) and an unflagged frame has no reason.
+    /// is the weaker part (a tie counts as high uncertainty) and an unflagged frame has no reason. When the weight
+    /// leaves one part out of R (w = 0 or 1), the reason is the part R is made of.
     /// </summary>
     public static FrameAssessment Assess(
         double? uncertainty,
@@ -60,6 +68,8 @@ public static class Reliability
             (_, null, null) => FlagReason.ScoreUnavailable,
             (_, not null, null) => FlagReason.AgreementUnavailable,
             (_, null, not null) => FlagReason.UncertaintyUnavailable,
+            (_, not null, not null) when flagged && weight == 0 => FlagReason.LowAgreement,
+            (_, not null, not null) when flagged && weight == 1 => FlagReason.HighUncertainty,
             (_, { } u, { } a) when flagged => 1 - u <= a ? FlagReason.HighUncertainty : FlagReason.LowAgreement,
             _ => null,
         };
