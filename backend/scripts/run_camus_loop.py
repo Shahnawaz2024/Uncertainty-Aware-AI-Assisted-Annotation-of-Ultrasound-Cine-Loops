@@ -2,7 +2,7 @@
 
     python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity
     python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video   # the MP4 from make_videos.py
-    python backend/scripts/run_camus_loop.py --review --report outputs/review           # then review, approve, export
+    python backend/scripts/run_camus_loop.py --review --threshold 0.80 --report outputs/review   # then review, approve, export
 
 Needs the inference service (python -m echowave_inference) and the API
 (dotnet run --project backend/src/EchoWave.Api --launch-profile http) running. As the Manager it creates a dataset,
@@ -13,7 +13,7 @@ every frame's stored mask, U, R and flag, and prints each frame's Dice against t
 With --report DIR it also writes a review report (outlines of every frame, a score chart and report.md) that
 VS Code opens as a preview.
 
-With --review --report DIR the script submits version 1 and prompts an independent reviewer for each decision
+With --review --threshold R --report DIR (a test patient, 0451 to 0500) the script submits version 1 and prompts an independent reviewer for each decision
 in the API queue's order. It then approves, exports, and scores the exact same non-anchor frame indices.
 
 Passwords come from ECHOWAVE_MANAGER_PASSWORD, ECHOWAVE_ANNOTATOR_PASSWORD and ECHOWAVE_REVIEWER_PASSWORD, or from

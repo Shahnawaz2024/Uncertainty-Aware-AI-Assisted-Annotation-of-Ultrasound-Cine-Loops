@@ -219,7 +219,7 @@ Authorization: Bearer {{manager.response.body.token}}
 GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/revisions
 Authorization: Bearer {{manager.response.body.token}}
 
-### Export the approved loop: 201 with the finished job (Manager or Expert Reviewer); also { "taskId": ... } or { "datasetId": ... }
+### Export the approved loop: 201 with the finished job (Manager); also { "taskId": ... } or { "datasetId": ... }
 # @name export
 POST {{api}}/api/export-jobs
 Authorization: Bearer {{manager.response.body.token}}

@@ -1,46 +1,31 @@
-# EchoWave Frontend Prototype
+# EchoWave desktop client
 
-C# / .NET 8 / WPF frontend based on the EchoWave Rev. 2 wireframes.
+A WPF client on .NET 10 (Windows only) for the Manager, Annotator and Expert Reviewer, on top of the EchoWave API. The
+solution also builds on macOS and Linux (`EnableWindowsTargeting`), but the app itself runs only on Windows.
 
-## Run in VS Code
-
-1. Install the .NET 8 SDK.
-2. Install the Microsoft **C# Dev Kit** extension in VS Code.
-3. Open this folder.
-4. In the terminal run:
+## Run
+Start PostgreSQL, the inference service and the API first (see the repository README), then from the repository root:
 
 ```powershell
-dotnet restore
-dotnet build
-dotnet run
+dotnet run --project backend/src/EchoWave.Desktop
 ```
 
-## Demo accounts
+Sign in with a real API account, for example the seeded `manager`, `annotator` or `reviewer` and the password set in the
+API's user secrets. `ECHOWAVE_API_URL` overrides the default `http://localhost:5278/api/`.
 
-| Username | Role | Landing screen |
-|---|---|---|
-| `a.karim` | Manager | Datasets & tasks |
-| `l.fatima` | Annotator | My tasks |
-| `n.more` | Expert Reviewer | My reviews |
+## What it covers
+- Manager: datasets, upload and task creation, account list, export of approved loops, model evaluation page (reads
+  `outputs/professor_report/evaluation_summary.json`), settings (read-only).
+- Annotator: my tasks, anchors and keyframe suggestions, mask drawing, propagation, quality check, submission.
+- Expert Reviewer: my reviews, queue with accept / correct / reject and re-propagate, return, completeness, approval.
 
-The prototype accepts any password.
+## Not built yet
+- Account creation, suspension, reactivation, role change and password reset (the API has them).
+- Editing dataset thresholds (there is no API endpoint either).
+- Audit history, frame revisions, and opening the masks of an earlier version.
+- ROI boxes and the 60-second auto-save of drawings (LLD 11.2).
+- Handling of HTTP timeouts outside task creation, and a stable Idempotency-Key when a request is retried.
+- Automated tests.
+- The `...Legacy` screens and `DemoData` in the source are leftovers of the first prototype.
 
-## Main improvements in this version
-
-- Removed the role selector from Sign In. Role comes from the account.
-- Added working frame navigation in the annotation workspace.
-- Added anchor add/remove behaviour.
-- Added manual anchor annotation state and propagation gate.
-- Added working quality-check → submit workflow.
-- Added flagged-frame selection.
-- Added reviewer correction and accept actions.
-- Added review completion tracking.
-- Added re-propagation demo flow.
-- Added completeness gate before approval.
-- Export stays disabled until approval.
-- Added back/navigation actions.
-- Added `FRONTEND_WORKFLOW.md` explaining what happens after each click.
-
-## Backend
-
-The UI currently uses mock data so it can be demonstrated without the backend. `ApiClient.cs` is the integration point for the existing ASP.NET Core Web API.
+`API_INTEGRATION.md` lists the API routes the client calls.

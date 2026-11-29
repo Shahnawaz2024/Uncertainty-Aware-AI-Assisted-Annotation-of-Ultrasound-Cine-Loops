@@ -1,5 +1,8 @@
 # EchoWave Frontend: What happens after each click
 
+> **Outdated.** This describes the first prototype with demo accounts and local data. The client now signs in to the API
+> and uses live data; see [README.md](README.md) and [API_INTEGRATION.md](API_INTEGRATION.md).
+
 This is a **prototype workflow**. The buttons change screens and update local demo state. The ASP.NET Core API is not required to demonstrate the UI yet.
 
 ## 1. Sign in

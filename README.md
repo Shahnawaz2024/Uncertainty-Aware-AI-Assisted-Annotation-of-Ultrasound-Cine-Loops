@@ -20,10 +20,19 @@ case specifications and the decisions taken while building.
 └── models/, outputs/      Trained models and results (git-ignored)
 ```
 
-## Setup on Windows (Python 3.11+, tested with 3.14)
+## Setup (Python 3.11+, tested with 3.14)
+Windows:
 ```powershell
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
+```
+macOS:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+Then, on either:
+```bash
 pip install -r services/inference/requirements.txt
 pip install -e . -e services/inference
 python -m pytest
@@ -47,7 +56,8 @@ C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
 
 - **Terminal > Run Task:** `Start everything` (database, inference service, API), `Check: CAMUS loop end to end`
   (asks for patient, view and structure, then writes a review report to `outputs/review/` that opens as a preview),
-  `Test: everything` (type check, Python tests, .NET tests), `Build: backend` (Ctrl+Shift+B), and each part alone.
+  `Test: everything` (type check, Python tests, .NET tests), `Build: backend` (Ctrl+Shift+B, or Cmd+Shift+B on macOS), and each part alone.
+  `Check: CAMUS loop through review and export` is interactive: it asks for a decision on every flagged frame.
 - **Run and Debug (F5):** `Debug: inference service + API` (starts the database first), each service alone, the
   end-to-end check, or the current Python file.
 - **Testing panel:** all Python tests (pytest). The .NET tests appear once C# Dev Kit has loaded `backend/EchoWave.sln`.
@@ -57,7 +67,8 @@ C# Dev Kit, REST Client). Select `.venv` as the Python interpreter.
 Troubleshooting:
 - *"The .NET SDK cannot be located"* or `dotnet` is not recognized: install the SDK selected by `backend/global.json`,
   ensure `C:\Program Files\dotnet` is on `PATH`, then restart VS Code. Run `where.exe dotnet` and `dotnet --list-sdks`
-  in PowerShell to verify the installation.
+  in PowerShell to verify the installation. On macOS with an SDK in `~/.dotnet`, add
+  `export PATH="$HOME/.dotnet:$PATH"` to `~/.zshrc`, then quit and reopen VS Code.
 - Database tests are skipped: PostgreSQL is not running (`Database: start`).
 - On a new, empty database the API logs one error about `__EFMigrationsHistory` while it creates the tables. That is
   EF Core checking for the table before the first migration; nothing failed.
@@ -66,8 +77,8 @@ Troubleshooting:
 A U-Net that segments the LV cavity, myocardium and left atrium in CAMUS echo frames,
 with post-processing, per-class Dice/IoU and Monte-Carlo-dropout uncertainty maps.
 
-```powershell
-.\.venv\Scripts\Activate.ps1
+```bash
+# with .venv active (see Setup)
 pip install -r requirements.txt
 pip install -e .
 python -m ultrasound.train --epochs 40          # saves models/camus_unet.pt (add --overwrite to replace it)
@@ -109,7 +120,7 @@ python -m pytest                                                # all tests; CAM
 | Endpoint | In | Out |
 |---|---|---|
 | `GET /v1/health` | | `model_id`, `model_version` (SHA-256 prefix of the model file), `device`, `ready`, `busy` |
-| `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A, null for the U-Net) |
+| `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A, the Dice of the forward and backward tracks; null when `ECHOWAVE_TEMPORAL_PROPAGATION=false`) |
 | `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, or a video `.mp4` / `.mpg` / `.mpeg` / `.avi`; 2 to 300 frames) | `frame_count`, `width`, `height`, `frame_rate` (fps a video states; null for NIfTI), `frames[]` (base64 8-bit PNG) |
 | `POST /v1/change-scores` | multipart: `frames` (every frame of the loop in order, 8-bit PNG, 2 to 300) | per frame: `index`, `motion` (mean Farneback flow, px at 128 x 128), `appearance` (1 − SSIM), `score` (equal-weight mean of the two as shares of the loop; adds up to 1); `size`, `weights` |
 
@@ -183,27 +194,30 @@ ASP.NET Core Web API on .NET 10 in the four projects of LLD 5.1, with EF Core 10
 | `EchoWave.Application` | The services of each step (catalog, annotation, propagation, submission, review, approval, history, export), `IPropagationService` (5.5) and the propagation job runner |
 | `EchoWave.Infrastructure` | EF Core model and migrations, file store, inference-service client, background worker |
 | `EchoWave.Api` | Controllers, JWT sign-in with the three roles, errors as `{code, message, details}` |
-| `EchoWave.Desktop` | WPF desktop client with backend JWT sign-in and live manager datasets, tasks, and account lists |
+| `EchoWave.Desktop` | WPF desktop client (Windows only) for the three roles; what it does not cover yet is in its [README](backend/src/EchoWave.Desktop/README.md) |
 | `EchoWave.Tests` | xUnit: domain rules, infrastructure, and the API (first slice, review and export) against PostgreSQL |
 
 ### Run it locally
-Once: install PostgreSQL 16 for Windows and ensure its `bin` directory is on `PATH` (the helper also checks the
-standard `C:\Program Files\PostgreSQL\16\bin` location). Then configure these user secrets for the
+Once: a PostgreSQL 16 server. On Windows, install it and ensure its `bin` directory is on `PATH` (`dev-db.ps1` also
+checks the standard `C:\Program Files\PostgreSQL\16\bin` location). On macOS, `dev-db.sh` runs a conda-forge copy in
+`~/.echowave`. Then configure these user secrets for the
 API (`dotnet user-secrets set "<key>" "<value>" --project backend/src/EchoWave.Api`): `ConnectionStrings:EchoWave`,
 `ConnectionStrings:EchoWaveTests`, `InferenceService:ServiceKey` (the key in `services/inference/.env`),
 `Jwt:SigningKey` (32+ characters) and `Seed:Passwords:Manager`, `:Annotator`, `:Reviewer`.
 
-```powershell
-.\backend\scripts\dev-db.ps1 start                                   # PostgreSQL on localhost:5432
+```bash
+backend/scripts/dev-db.sh start                                       # PostgreSQL on localhost:5432 (macOS)
+# Windows: .\backend\scripts\dev-db.ps1 start
 python -m echowave_inference                                          # inference service, 127.0.0.1:8000
 dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, http://localhost:5278
-dotnet run --project backend/src/EchoWave.Desktop                     # WPF client (run after the API)
+dotnet run --project backend/src/EchoWave.Desktop                     # WPF client, Windows only (run after the API)
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
-python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
-dotnet test backend/EchoWave.sln                                      # 159 tests; database tests skip without PostgreSQL
+python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --threshold 0.80 --report outputs/review  # + interactive review, approve, export
+dotnet test backend/EchoWave.sln                                      # 160 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
+Every start also sets those three passwords back to the configured ones, undoing a reset made through the API.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
 The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_API_URL` to override it.
 
@@ -235,7 +249,7 @@ The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_A
 | `POST /cine-loops/{id}/approval` | Reviewer | Approve: writes Approved version vN+1 and locks the loop |
 | `GET /cine-loops/{id}/versions`, `.../versions/{n}`, `.../versions/{n}/frames/{f}/mask` | assigned | Version history, a version's manifest, its masks (read-only) |
 | `GET /cine-loops/{id}/history`, `.../frames/{n}/revisions` | assigned | The audit trail; one frame's stored record with every revision |
-| `POST /export-jobs`, `GET /export-jobs/{id}`, `.../file` | Manager, Reviewer | Export approved loops (`loopIds`, `taskId` or `datasetId`); the ZIP |
+| `POST /export-jobs`, `GET /export-jobs/{id}`, `.../file` | Manager | Export approved loops (`loopIds`, `taskId` or `datasetId`); the ZIP |
 
 Errors are `{code, message, details}` with the codes of LLD 11.1: E01 401, E02 403 or 409, E03 and E04 400, E05, E06,
 E08, E09 and E10 409, E07 503, plus `Validation` (400 or 409) and `NotFound` (404).
@@ -272,7 +286,13 @@ logs of both services. Choices made where the LLD was silent are in [`docs/desig
 
   The LLD names five checks without listing them, so this list is decision 20.
 
-Real-data check (2026-11-18, `run_camus_loop.py --review`, patient0451 4CH, LV cavity):
+`run_camus_loop.py --review` is interactive. It needs a test patient (0451 to 0500), `--threshold` and `--report`, and
+it asks an independent reviewer to accept, correct or reject each flagged frame in queue order. A finished run is not
+repeated in the same folder.
+
+Earlier real-data check (2026-11-18, patient0451 4CH, LV cavity). It used the U-Net alone and an earlier, automatic
+`--review` that picked the frame to correct from the reference masks, so it shows that the path works and is not a
+measure of review benefit:
 - **Submission:** 21 propagated frames (mean Dice 0.935) were submitted as v1.
 - **Correction:** frame 12 had both the lowest Dice (0.906) and the lowest score. It was corrected with its reference
   mask.
