@@ -1,21 +1,29 @@
 {
-    // Terminal > Run Task... (or Ctrl+Shift+B to build, "Run Test Task" for all tests).
+    // Terminal > Run Task... (or Ctrl+Shift+B, Cmd+Shift+B on macOS, to build, "Run Test Task" for all tests).
     // Python tasks use the interpreter VS Code has selected (.venv); dotnet comes from PATH.
     "version": "2.0.0",
     "tasks": [
         {
             "label": "Database: start",
-            "detail": "Local PostgreSQL 16 on localhost:5432 (Windows)",
+            "detail": "Local PostgreSQL 16 on localhost:5432 (dev-db.ps1 on Windows, dev-db.sh elsewhere)",
             "type": "process",
-            "command": "powershell.exe",
-            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "backend/scripts/dev-db.ps1", "start"],
+            "command": "${workspaceFolder}/backend/scripts/dev-db.sh",
+            "args": ["start"],
+            "windows": {
+                "command": "powershell.exe",
+                "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/backend/scripts/dev-db.ps1", "start"]
+            },
             "problemMatcher": []
         },
         {
             "label": "Database: status",
             "type": "process",
-            "command": "powershell.exe",
-            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "backend/scripts/dev-db.ps1", "status"],
+            "command": "${workspaceFolder}/backend/scripts/dev-db.sh",
+            "args": ["status"],
+            "windows": {
+                "command": "powershell.exe",
+                "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/backend/scripts/dev-db.ps1", "status"]
+            },
             "problemMatcher": []
         },
         {
@@ -67,13 +75,13 @@
         },
         {
             "label": "Check: CAMUS loop through review and export",
-            "detail": "As above, then submit, correct, reject and re-propagate, accept, approve, export and check the ZIP (needs Start everything)",
+            "detail": "As above, then submit and review in queue order: it asks you to accept, correct or reject each flagged frame, then approves and exports. One run per loop and structure in outputs/review (needs Start everything)",
             "type": "shell",
             "command": "${command:python.interpreterPath}",
             "args": [
                 "backend/scripts/run_camus_loop.py",
                 "--patient", "${input:patient}", "--view", "${input:view}", "--structure", "${input:structure}",
-                "--review", "--report", "outputs/review"
+                "--review", "--threshold", "${input:threshold}", "--report", "outputs/review"
             ],
             "problemMatcher": []
         },
@@ -161,6 +169,7 @@
     "inputs": [
         { "id": "patient", "type": "promptString", "description": "CAMUS patient (test split: patient0451 to patient0500)", "default": "patient0451" },
         { "id": "view", "type": "pickString", "description": "View", "options": ["4CH", "2CH"], "default": "4CH" },
-        { "id": "structure", "type": "pickString", "description": "Structure", "options": ["LVCavity", "Myocardium", "LeftAtrium"], "default": "LVCavity" }
+        { "id": "structure", "type": "pickString", "description": "Structure", "options": ["LVCavity", "Myocardium", "LeftAtrium"], "default": "LVCavity" },
+        { "id": "threshold", "type": "promptString", "description": "Reliability threshold: frames with R below it go to review", "default": "0.80" }
     ]
 }
