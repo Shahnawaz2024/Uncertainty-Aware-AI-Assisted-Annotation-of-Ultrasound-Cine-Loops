@@ -161,6 +161,10 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
     /// <summary>U for single frames; the others get <see cref="Uncertainty"/>.</summary>
     public Dictionary<int, double> UncertaintyByFrame { get; } = [];
 
+    /// <summary>A for single frames. When any is set, every untrusted frame gets one (0.95 unless given) and the result is
+    /// reported as bidirectional tracking; otherwise A is null, as for the per-frame U-Net.</summary>
+    public Dictionary<int, double> AgreementByFrame { get; } = [];
+
     public ISet<int> EmptyFrames { get; } = new HashSet<int>();
 
     /// <summary>The 1-based call that fails with "Propagation service not available.", or 0 for none.</summary>
@@ -191,8 +195,10 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
         var trusted = request.Trusted.Select(mask => mask.FrameIndex).ToHashSet();
         var frames = Enumerable.Range(request.Start, request.End - request.Start + 1).Select(index => trusted.Contains(index)
             ? new PropagatedFrame(index, true, [], 0, null, null)
-            : new PropagatedFrame(index, false, Images.Mask(width, height, EmptyFrames.Contains(index)), 1, UncertaintyByFrame.GetValueOrDefault(index, Uncertainty), null)).ToList();
-        return new PropagationResult("camus-unet", "testmodel001", "cpu", FusionMethod.Independent, frames, TimeSpan.Zero);
+            : new PropagatedFrame(index, false, Images.Mask(width, height, EmptyFrames.Contains(index)), 1, UncertaintyByFrame.GetValueOrDefault(index, Uncertainty),
+                AgreementByFrame.Count == 0 ? null : AgreementByFrame.GetValueOrDefault(index, 0.95))).ToList();
+        var method = AgreementByFrame.Count == 0 ? FusionMethod.Independent : FusionMethod.BidirectionalOpticalFlow;
+        return new PropagationResult("camus-unet", "testmodel001", "cpu", method, frames, TimeSpan.Zero);
     }
 
     public Task<PropagationServiceStatus> GetStatusAsync(CancellationToken ct) =>
@@ -222,6 +228,7 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
 
         Uncertainty = 0.30;
         UncertaintyByFrame.Clear();
+        AgreementByFrame.Clear();
         EmptyFrames.Clear();
         FailOnCall = 0;
         Ready = true;

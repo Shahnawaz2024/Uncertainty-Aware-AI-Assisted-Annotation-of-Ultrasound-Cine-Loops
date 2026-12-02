@@ -122,7 +122,9 @@ python -m pytest                                                # all tests; CAM
   the Dice of the two tracks, measured before that cleanup. `ECHOWAVE_TEMPORAL_PROPAGATION=false` restores the
   per-frame U-Net (A null). U is the mean of H / log 4 over a band 3 px either side of the contour, from 10
   MC-dropout passes (seeded, so repeatable). U is null for an empty mask.
-- Reliability in the API is R = A when A exists (w = 0, DECISIONS 33), otherwise 1 − U; flagged below 0.80.
+- Reliability in the API is R = A when A exists (w = 0, DECISIONS 33), otherwise 1 − U; flagged below 0.80. A barely
+  changes between the frames of one stretch (the frames between two trusted frames), so when any frame of a stretch
+  scored with A is flagged, the whole stretch is flagged, the others with the reason `WeakStretch` (DECISIONS 34).
 
 First end-to-end results (ED/ES reference masks as anchors, 2026-11-12, Apple M5 on MPS):
 

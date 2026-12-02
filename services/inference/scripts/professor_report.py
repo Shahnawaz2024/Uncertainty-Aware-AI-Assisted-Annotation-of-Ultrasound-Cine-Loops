@@ -226,8 +226,9 @@ TEMPORAL_WEIGHT = 0.0  # chosen on validation by choose_reliability.py (DECISION
 
 
 def temporal_score(row: dict[str, str], weight: float) -> float:
-    """R as the backend computes it: 0 for an empty mask (stored as R = 0), else w(1 - U) + (1 - w)A."""
-    if row["score"] != "" and float(row["score"]) == 0.0:
+    """R as the backend computes it: 0 for an empty mask (stored as R = 0, and it has no contour, so no U), else
+    w(1 - U) + (1 - w)A."""
+    if row["score"] != "" and float(row["score"]) == 0.0 and row["uncertainty"] == "":
         return 0.0
     u = None if row["uncertainty"] == "" else float(row["uncertainty"])
     a = None if row["agreement"] == "" else float(row["agreement"])
@@ -236,6 +237,20 @@ def temporal_score(row: dict[str, str], weight: float) -> float:
     if u is not None:
         return round(1 - u, 6)
     return -math.inf if a is None else round(a, 6)
+
+
+def stretch_flags(rows: list[dict[str, str]], scores: list[float]) -> list[bool]:
+    """Flags as the backend sets them (DECISIONS 34): each loop here is one stretch (ED to ES); a stretch scored with
+    A is flagged as a whole when any of its frames is below the threshold, a stretch without A frame by frame."""
+    loops: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        loops[(row["patient"], row["view"])].append(i)
+    flags = [s < DEFAULT_THRESHOLD for s in scores]
+    for members in loops.values():
+        if any(rows[i]["agreement"] != "" for i in members) and any(flags[i] for i in members):
+            for i in members:
+                flags[i] = True
+    return flags
 
 
 def temporal_calibration(path: Path) -> dict[str, Any] | None:
@@ -263,9 +278,11 @@ def temporal_calibration(path: Path) -> dict[str, Any] | None:
                 raise SystemExit(f"{path} has incomplete {split} frame coverage for {structure}.")
             scored = [(temporal_score(row, TEMPORAL_WEIGHT), float(row["dice"]))
                       for row in group]
-            flagged = [d for s, d in scored if s < DEFAULT_THRESHOLD]
+            flags = stretch_flags(group, [s for s, _ in scored])
+            flagged = [d for (_, d), flag in zip(scored, flags) if flag]
             entry[split] = {
                 "frames": len(scored),
+                "framesFlaggedAlone": sum(s < DEFAULT_THRESHOLD for s, _ in scored),
                 "meanDice": statistics.fmean(d for _, d in scored),
                 "flagged": len(flagged),
                 "bad": sum(d < BAD_DICE for _, d in scored),
@@ -291,7 +308,8 @@ def temporal_calibration(path: Path) -> dict[str, Any] | None:
         "method": "Bidirectional optical-flow tracking from the ED/ES anchors, fused with the U-Net. "
                   f"R = A (weight w = {TEMPORAL_WEIGHT:g} on U, chosen on validation patients 401-450 because U only "
                   "made the ranking worse against the in-between reference masks, so provisional); flagged when R < 0.80, "
-                  "the LLD default, not tuned on test.",
+                  "the LLD default, not tuned on test. A barely changes inside a stretch, so a stretch with any frame below "
+                  "0.80 goes to review as a whole (DECISIONS 34); each loop here is one stretch.",
         "weight": TEMPORAL_WEIGHT,
         "metrics": metrics,
         "testOverall": overall,
@@ -359,9 +377,10 @@ def robustness(path: Path) -> dict[str, Any] | None:
     for method, name in DEGRADED_NAMES.items():
         for structure in STRUCTURES:
             group = grouped[(method, structure)]
-            flagged = [row for row in group if row["agreement"] == "" or float(row["agreement"]) < DEFAULT_THRESHOLD]
+            flags = stretch_flags(group, [-math.inf if row["agreement"] == "" else float(row["agreement"]) for row in group])
+            flagged = [row for row, flag in zip(group, flags) if flag]
             bad = [row for row in group if float(row["dice"]) < BAD_DICE]
-            caught = sum(row["agreement"] == "" or float(row["agreement"]) < DEFAULT_THRESHOLD for row in bad)
+            caught = sum(flag for row, flag in zip(group, flags) if float(row["dice"]) < BAD_DICE)
             low, high = clopper_pearson(caught, len(bad))
             degraded.append({"badPatients": len({row["patient"] for row in bad}),"anchors": name, "structure": structure, "display": DISPLAY[structure],
                              "anchorDice": statistics.fmean(float(row["anchor_dice"]) for row in group),
