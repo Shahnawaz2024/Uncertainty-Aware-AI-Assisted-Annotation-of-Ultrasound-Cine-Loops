@@ -212,13 +212,21 @@ def main() -> None:
             WEIGHT * (1 - u) + (1 - WEIGHT) * a
         if (r is None) != (expected is None) or (r is not None and expected is not None and abs(r - expected) > 1e-6):
             failures.append(f"frame {index}: R = {r}, expected {expected} from U = {u}, A = {a}")
-        if result["isFlagged"] != (r is None or r < threshold):
-            failures.append(f"frame {index}: flag {result['isFlagged']} for R = {r} at threshold {threshold}")
+        below = r is None or r < threshold
+        if below and not result["isFlagged"] or not below and result["isFlagged"] and result["flagReason"] != "WeakStretch":
+            failures.append(f"frame {index}: flag {result['isFlagged']} ({result['flagReason']}) for R = {r} at threshold {threshold}")
         u_text = "-" if u is None else f"{u:5.3f}"
         r_text = "-" if r is None else f"{r:5.3f}"
         if not args.review:
             print(f"{index:>5}  {'prop':<6}  {origin:<10}  {score:5.3f}  {u_text:>5}  {r_text:>5}  {'yes' if result['isFlagged'] else 'no':<4}  {result['flagReason']}")
 
+    # The ED and ES anchors make one stretch. Scored with A, it is flagged as a whole when any frame is below the
+    # threshold (DECISIONS 34); scored by U alone, frame by frame.
+    stretch = [row for row in rows if not row["anchor"] and row["flagged"] is not None]
+    if any(row["agreement"] is not None for row in stretch):
+        weak = any(row["r"] is None or row["r"] < threshold for row in stretch)
+        failures += [f"frame {row['index']}: flag {row['flagged']}, but the stretch is {'weak' if weak else 'clear'}"
+                     for row in stretch if row["flagged"] != weak]
     if not args.review:
         print(f"\nmean Dice of the {len(scores)} propagated frames: {np.mean(scores):.3f}; threshold {threshold:.2f}")
     if args.review and not failures:
