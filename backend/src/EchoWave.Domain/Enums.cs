@@ -109,6 +109,13 @@ public enum FlagReason
     UncertaintyUnavailable,
     ScoreUnavailable,
     EmptyMask,
+
+    /// <summary>
+    /// The frame scored at or above the threshold, but another untrusted frame of the same stretch (the frames between
+    /// two trusted frames) did not, so the whole stretch goes to review (DECISIONS 34). Only for stretches scored with
+    /// the agreement A.
+    /// </summary>
+    WeakStretch,
 }
 
 /// <summary>What an export package holds: loops chosen by id, or the approved loops of one task or one dataset (LLD 3.3).</summary>

@@ -187,6 +187,7 @@ public sealed class PropagationJobRunner(
             db.ModelVersions.Add(model);
         }
 
+        var stretch = new List<FrameResult>();
         foreach (var index in interval.InnerFrames)
         {
             if (run.Anchors.Contains(index) || trustedInReview.Contains(index))
@@ -200,8 +201,10 @@ public sealed class PropagationJobRunner(
             var stored = await store.WriteAsync(path, frame.MaskPng, ct);
             written.Add(path);
 
-            db.FrameResults.Add(new FrameResult(
-                job.Id, index, result.Method, path, null, null, frame.Uncertainty, frame.Agreement, structurePixels == 0, run.Threshold));
+            var frameResult = new FrameResult(
+                job.Id, index, result.Method, path, null, null, frame.Uncertainty, frame.Agreement, structurePixels == 0, run.Threshold);
+            db.FrameResults.Add(frameResult);
+            stretch.Add(frameResult);
             if (!annotations.TryGetValue(index, out var annotation))
             {
                 annotation = new Annotation(run.Loop.Id, index, run.Scope, run.VersionNumber);
@@ -211,6 +214,9 @@ public sealed class PropagationJobRunner(
             db.AnnotationRevisions.Add(annotation.SaveMask(RevisionOrigin.Propagated, path, stored.Sha256, null, model.Id, now));
             annotation.MarkUpToDate();
         }
+
+        // The untrusted frames of this stretch go to review together when any of them is flagged (DECISIONS 34).
+        FrameResult.FlagStretch(stretch);
 
         if (job.RejectedFrame is { } rejected && interval.Contains(rejected))
         {

@@ -76,6 +76,24 @@ public static class Reliability
         return new FrameAssessment(score, flagged, reason);
     }
 
+    /// <summary>
+    /// The stretch rule (DECISIONS 34): the untrusted frames between two trusted frames are flagged together. When any of
+    /// them is flagged, every other one is flagged too, with the reason <see cref="FlagReason.WeakStretch"/>; its own
+    /// score is kept. R = A is set by the pair of trusted frames a stretch is tracked from, so it barely changes inside a
+    /// stretch and cannot single out one frame (on CAMUS 94-99% of A's variance lies between loops); flagging a stretch
+    /// as a whole says what the score can actually tell the reviewer.
+    /// </summary>
+    public static IReadOnlyList<FrameAssessment> AssessStretch(IReadOnlyList<FrameAssessment> stretch)
+    {
+        ArgumentNullException.ThrowIfNull(stretch);
+        if (!stretch.Any(frame => frame.IsFlagged))
+        {
+            return stretch;
+        }
+
+        return stretch.Select(frame => frame.IsFlagged ? frame : frame with { IsFlagged = true, Reason = FlagReason.WeakStretch }).ToList();
+    }
+
     /// <summary>A threshold is greater than 0 and less than 1 (LLD 9.4).</summary>
     public static void ValidateThreshold(double threshold)
     {

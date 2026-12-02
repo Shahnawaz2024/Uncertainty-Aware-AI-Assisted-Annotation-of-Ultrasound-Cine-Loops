@@ -152,6 +152,86 @@ public class ReliabilityTests
         Assert.Equal(0.65, task.EffectiveThreshold(dataset));
     }
 
+    [Fact]
+    public void A_stretch_with_one_flagged_frame_is_flagged_as_a_whole_and_keeps_its_scores()
+    {
+        var stretch = new[]
+        {
+            Reliability.Assess(uncertainty: 0.40, agreement: 0.86, emptyMask: false, Threshold),
+            Reliability.Assess(uncertainty: 0.40, agreement: 0.79, emptyMask: false, Threshold),
+            Reliability.Assess(uncertainty: 0.40, agreement: 0.90, emptyMask: false, Threshold),
+        };
+
+        var assessed = Reliability.AssessStretch(stretch);
+
+        Assert.All(assessed, frame => Assert.True(frame.IsFlagged));
+        Assert.Equal([FlagReason.WeakStretch, FlagReason.LowAgreement, FlagReason.WeakStretch], assessed.Select(f => f.Reason!.Value));
+        Assert.Equal(stretch.Select(f => f.Score), assessed.Select(f => f.Score));
+    }
+
+    [Fact]
+    public void A_stretch_with_no_flagged_frame_is_unchanged()
+    {
+        var stretch = new[]
+        {
+            Reliability.Assess(uncertainty: 0.40, agreement: 0.86, emptyMask: false, Threshold),
+            Reliability.Assess(uncertainty: 0.10, agreement: null, emptyMask: false, Threshold),
+        };
+
+        var assessed = Reliability.AssessStretch(stretch);
+
+        Assert.Equal(stretch, assessed);
+        Assert.Equal(FlagReason.AgreementUnavailable, assessed[1].Reason); // a missing part is still named
+    }
+
+    [Fact]
+    public void An_empty_mask_or_a_missing_score_flags_its_stretch_too()
+    {
+        var empty = Reliability.AssessStretch(
+        [
+            Reliability.Assess(0.40, 0.90, emptyMask: false, Threshold),
+            Reliability.Assess(0.40, 0.90, emptyMask: true, Threshold),
+        ]);
+        var unscored = Reliability.AssessStretch(
+        [
+            Reliability.Assess(null, null, emptyMask: false, Threshold),
+            Reliability.Assess(0.40, 0.90, emptyMask: false, Threshold),
+        ]);
+
+        Assert.Equal([FlagReason.WeakStretch, FlagReason.EmptyMask], empty.Select(f => f.Reason!.Value));
+        Assert.Equal([FlagReason.ScoreUnavailable, FlagReason.WeakStretch], unscored.Select(f => f.Reason!.Value));
+    }
+
+    [Fact]
+    public void Frame_results_of_one_stretch_are_flagged_together()
+    {
+        var job = Guid.NewGuid();
+        FrameResult Result(int frame, double agreement) => new(
+            job, frame, FusionMethod.BidirectionalOpticalFlow, $"loops/x/jobs/y/fused/{frame:000000}.png", null, null,
+            uncertainty: 0.40, agreement, emptyMask: false, Threshold);
+        var stretch = new[] { Result(1, 0.85), Result(2, 0.78), Result(3, 0.85) };
+
+        FrameResult.FlagStretch(stretch);
+
+        Assert.All(stretch, r => Assert.True(r.IsFlagged));
+        Assert.Equal([FlagReason.WeakStretch, FlagReason.LowAgreement, FlagReason.WeakStretch], stretch.Select(r => r.FlagReason!.Value));
+        AssertScore(0.85, stretch[0].Score);
+    }
+
+    [Fact]
+    public void Frames_scored_without_agreement_keep_their_own_flags()
+    {
+        var job = Guid.NewGuid();
+        FrameResult Result(int frame, double uncertainty) => new(
+            job, frame, FusionMethod.Independent, $"loops/x/jobs/y/fused/{frame:000000}.png", null, null,
+            uncertainty, agreement: null, emptyMask: false, Threshold);
+        var stretch = new[] { Result(1, 0.10), Result(2, 0.45), Result(3, 0.10) }; // R = 0.90, 0.55, 0.90
+
+        FrameResult.FlagStretch(stretch);
+
+        Assert.Equal([false, true, false], stretch.Select(r => r.IsFlagged));
+    }
+
     private static void AssertScore(double expected, double? actual)
     {
         Assert.NotNull(actual);

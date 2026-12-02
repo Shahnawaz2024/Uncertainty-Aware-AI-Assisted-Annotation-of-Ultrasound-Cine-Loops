@@ -36,8 +36,9 @@ def read(path: Path) -> list[dict]:
         return [{"split": row["split"], "structure": row["structure"], "dice": float(row["dice"]),
                  "u": None if row["uncertainty"] == "" else float(row["uncertainty"]),
                  "a": None if row["agreement"] == "" else float(row["agreement"]),
-                 # calibrate_threshold.py writes R = 0 exactly only for an empty mask
-                 "empty": row["score"] != "" and float(row["score"]) == 0.0}
+                 # calibrate_threshold.py writes R = 0 for an empty mask, which has no contour and so no U. With
+                 # w = 0 a non-empty mask whose tracks do not overlap also gets R = A = 0, but it has a U.
+                 "empty": row["score"] != "" and float(row["score"]) == 0.0 and row["uncertainty"] == ""}
                 for row in csv.DictReader(file)]
 
 

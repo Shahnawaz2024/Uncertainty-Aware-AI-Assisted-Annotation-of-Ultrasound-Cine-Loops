@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "EchoWave inference service: FastAPI around the CAMUS U-Net in src/ultrasound"
 requires-python = ">=3.11"
 # Also needs this repo's `ultrasound` package: run `pip install -e .` at the repo root.
-dependencies = ["fastapi", "uvicorn", "python-multipart", "numpy", "opencv-python-headless", "torch", "nibabel"]
+dependencies = ["fastapi", "uvicorn", "python-multipart", "numpy", "opencv-python-headless", "torch", "nibabel", "scipy"]
 
 [tool.setuptools.packages.find]
 include = ["echowave_inference*"]

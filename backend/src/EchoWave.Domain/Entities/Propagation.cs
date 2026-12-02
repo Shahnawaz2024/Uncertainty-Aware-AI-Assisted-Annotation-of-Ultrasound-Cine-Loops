@@ -274,6 +274,28 @@ public sealed class FrameResult
         FlagReason = assessment.Reason;
     }
 
+    /// <summary>
+    /// Applies the stretch rule (<see cref="Reliability.AssessStretch"/>) to the results of one stretch: when any is
+    /// flagged, the others are flagged as <see cref="FlagReason.WeakStretch"/>. Scores do not change. Only a stretch
+    /// scored with the agreement A (tracking from both trusted frames) is flagged as a whole; without A, R = 1 − U is a
+    /// per-frame score and each frame keeps its own flag.
+    /// </summary>
+    public static void FlagStretch(IReadOnlyList<FrameResult> stretch)
+    {
+        ArgumentNullException.ThrowIfNull(stretch);
+        if (!stretch.Any(r => r.Agreement is not null))
+        {
+            return;
+        }
+
+        var assessed = Reliability.AssessStretch(stretch.Select(r => new FrameAssessment(r.Score, r.IsFlagged, r.FlagReason)).ToList());
+        for (var i = 0; i < stretch.Count; i++)
+        {
+            stretch[i].IsFlagged = assessed[i].IsFlagged;
+            stretch[i].FlagReason = assessed[i].Reason;
+        }
+    }
+
     public Guid Id { get; private set; } = Guid.CreateVersion7();
 
     public Guid JobId { get; private set; }

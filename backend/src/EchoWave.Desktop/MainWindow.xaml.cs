@@ -821,6 +821,29 @@ public partial class MainWindow : Window
             }
 
             page.Children.Add(new Border { Height = 18, Background = Brushes.Transparent });
+            page.Children.Add(Txt("READ FIRST · WHAT THE PROPAGATED-FRAME DICE MEASURES", 13, true, _muted));
+            page.Children.Add(Card(Txt("CAMUS's expert drew masks only at ED and ES; the in-between reference masks are of undocumented origin. "
+                + "A method that never looks at the images (ED mask blended into ES mask) matches them better than any method here "
+                + "(first baseline row). Propagated-frame Dice, bad frames and flag recall therefore measure closeness to those masks, "
+                + "not accuracy against an expert; the weight w = 0 and the weak-U finding are provisional.", 12)));
+            page.Children.Add(Txt("AGAINST THE EXPERT MASKS ONLY · TEST PATIENTS · ONE ANCHOR, WHOLE HALF CYCLE", 13, true, _muted));
+            if (report.ExpertEndpoints is null)
+            {
+                page.Children.Add(Card(Txt("Not yet available: run services/inference/scripts/expert_endpoint_eval.py, then professor_report.py.", 12)));
+            }
+            else
+            {
+                var expertGrid = BasicGrid();
+                expertGrid.Columns.Add(new DataGridTextColumn { Header = "METHOD", Binding = new System.Windows.Data.Binding(nameof(BaselineMetric.Display)), Width = 270 });
+                expertGrid.Columns.Add(new DataGridTextColumn { Header = "LV CAVITY", Binding = new System.Windows.Data.Binding(nameof(BaselineMetric.LVCavity)), Width = 260 });
+                expertGrid.Columns.Add(new DataGridTextColumn { Header = "MYOCARDIUM", Binding = new System.Windows.Data.Binding(nameof(BaselineMetric.Myocardium)), Width = 260 });
+                expertGrid.Columns.Add(new DataGridTextColumn { Header = "LEFT ATRIUM", Binding = new System.Windows.Data.Binding(nameof(BaselineMetric.LeftAtrium)), Width = 260 });
+                expertGrid.ItemsSource = report.ExpertEndpoints.Methods;
+                page.Children.Add(expertGrid);
+                page.Children.Add(Txt("One expert mask (ED or ES) is the only anchor; the far frame is compared with the other expert mask, both directions. Harder than production, where no frame is more than half a stretch from a trusted one.", 12, false, _muted));
+            }
+
+            page.Children.Add(new Border { Height = 18, Background = Brushes.Transparent });
             page.Children.Add(Txt("BASELINES · TEST PATIENTS · REFERENCE ANCHORS", 13, true, _muted));
             if (report.Robustness is null)
             {
@@ -835,7 +858,7 @@ public partial class MainWindow : Window
                 baselineGrid.Columns.Add(new DataGridTextColumn { Header = "LEFT ATRIUM", Binding = new System.Windows.Data.Binding(nameof(BaselineMetric.LeftAtrium)), Width = 200 });
                 baselineGrid.ItemsSource = report.Robustness.Baselines;
                 page.Children.Add(baselineGrid);
-                page.Children.Add(Txt("Mean Dice of the propagated frames, with the number of frames below Dice 0.80.", 12, false, _muted));
+                page.Children.Add(Txt("Mean Dice of the propagated frames with its 95% interval over patients; frames below Dice 0.80 / patients they come from. Scored against the in-between reference masks.", 12, false, _muted));
 
                 page.Children.Add(new Border { Height = 18, Background = Brushes.Transparent });
                 page.Children.Add(Txt("DEGRADED ANCHORS · TEST PATIENTS · AS A LESS EXACT ANNOTATOR WOULD DRAW THEM", 13, true, _muted));

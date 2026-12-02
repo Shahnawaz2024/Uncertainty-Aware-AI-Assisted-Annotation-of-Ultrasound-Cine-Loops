@@ -39,6 +39,8 @@ from scipy.stats import beta
 
 from ultrasound import camus
 
+from echowave_inference.evaluation import patient_bootstrap
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 STRUCTURES = ("LVCavity", "Myocardium", "LeftAtrium")
 DISPLAY = {"LVCavity": "LV cavity", "Myocardium": "Myocardium", "LeftAtrium": "Left atrium"}
@@ -224,8 +226,9 @@ TEMPORAL_WEIGHT = 0.0  # chosen on validation by choose_reliability.py (DECISION
 
 
 def temporal_score(row: dict[str, str], weight: float) -> float:
-    """R as the backend computes it: 0 for an empty mask (stored as R = 0), else w(1 - U) + (1 - w)A."""
-    if row["score"] != "" and float(row["score"]) == 0.0:
+    """R as the backend computes it: 0 for an empty mask (stored as R = 0, and it has no contour, so no U), else
+    w(1 - U) + (1 - w)A."""
+    if row["score"] != "" and float(row["score"]) == 0.0 and row["uncertainty"] == "":
         return 0.0
     u = None if row["uncertainty"] == "" else float(row["uncertainty"])
     a = None if row["agreement"] == "" else float(row["agreement"])
@@ -234,6 +237,20 @@ def temporal_score(row: dict[str, str], weight: float) -> float:
     if u is not None:
         return round(1 - u, 6)
     return -math.inf if a is None else round(a, 6)
+
+
+def stretch_flags(rows: list[dict[str, str]], scores: list[float]) -> list[bool]:
+    """Flags as the backend sets them (DECISIONS 34): each loop here is one stretch (ED to ES); a stretch scored with
+    A is flagged as a whole when any of its frames is below the threshold, a stretch without A frame by frame."""
+    loops: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        loops[(row["patient"], row["view"])].append(i)
+    flags = [s < DEFAULT_THRESHOLD for s in scores]
+    for members in loops.values():
+        if any(rows[i]["agreement"] != "" for i in members) and any(flags[i] for i in members):
+            for i in members:
+                flags[i] = True
+    return flags
 
 
 def temporal_calibration(path: Path) -> dict[str, Any] | None:
@@ -261,9 +278,11 @@ def temporal_calibration(path: Path) -> dict[str, Any] | None:
                 raise SystemExit(f"{path} has incomplete {split} frame coverage for {structure}.")
             scored = [(temporal_score(row, TEMPORAL_WEIGHT), float(row["dice"]))
                       for row in group]
-            flagged = [d for s, d in scored if s < DEFAULT_THRESHOLD]
+            flags = stretch_flags(group, [s for s, _ in scored])
+            flagged = [d for (_, d), flag in zip(scored, flags) if flag]
             entry[split] = {
                 "frames": len(scored),
+                "framesFlaggedAlone": sum(s < DEFAULT_THRESHOLD for s, _ in scored),
                 "meanDice": statistics.fmean(d for _, d in scored),
                 "flagged": len(flagged),
                 "bad": sum(d < BAD_DICE for _, d in scored),
@@ -288,7 +307,9 @@ def temporal_calibration(path: Path) -> dict[str, Any] | None:
     return {
         "method": "Bidirectional optical-flow tracking from the ED/ES anchors, fused with the U-Net. "
                   f"R = A (weight w = {TEMPORAL_WEIGHT:g} on U, chosen on validation patients 401-450 because U only "
-                  "made the ranking worse); flagged when R < 0.80, the LLD default, not tuned on test.",
+                  "made the ranking worse against the in-between reference masks, so provisional); flagged when R < 0.80, "
+                  "the LLD default, not tuned on test. A barely changes inside a stretch, so a stretch with any frame below "
+                  "0.80 goes to review as a whole (DECISIONS 34); each loop here is one stretch.",
         "weight": TEMPORAL_WEIGHT,
         "metrics": metrics,
         "testOverall": overall,
@@ -321,7 +342,7 @@ def segmentation_metrics(directory: Path, model_version: str) -> list[dict[str, 
 
 
 ROBUSTNESS_FRAMES = REPO_ROOT / "outputs/robustness/frames.csv"
-BASELINE_NAMES = {"unet": "U-Net alone", "copy": "Copy nearest anchor", "forward": "Optical flow, one direction",
+BASELINE_NAMES = {"shape": "Shape interpolation, no image", "unet": "U-Net alone", "copy": "Copy nearest anchor", "forward": "Optical flow, one direction",
                   "nearest_track": "Optical flow, nearer of two tracks", "fused": "Fused (production)"}
 DEGRADED_NAMES = {"fused": "Reference anchors", "erode3": "Shrunk 3 px", "dilate3": "Grown 3 px",
                   "shift5": "Shifted 5 px", "mixed": "Mixed (each anchor ±0-3 px, moved ≤3 px)"}
@@ -340,25 +361,58 @@ def robustness(path: Path) -> dict[str, Any] | None:
         grouped[(row["method"], row["structure"])].append(row)
     baselines = []
     for method, name in BASELINE_NAMES.items():
+        if not grouped[(method, STRUCTURES[0])]:
+            raise SystemExit(f"{path} has no '{method}' rows; rerun robustness_eval.py (it adds them to saved patients).")
         entry: dict[str, Any] = {"method": method, "display": name}
         for structure in STRUCTURES:
-            dice = [float(row["dice"]) for row in grouped[(method, structure)]]
-            entry[structure] = {"meanDice": statistics.fmean(dice), "bad": sum(d < BAD_DICE for d in dice)}
+            values: dict[str, list[float]] = defaultdict(list)
+            for row in grouped[(method, structure)]:
+                values[row["patient"]].append(float(row["dice"]))
+            mean, low, high = patient_bootstrap(values)
+            entry[structure] = {"meanDice": mean, "ciLow": low, "ciHigh": high,
+                                "bad": sum(d < BAD_DICE for v in values.values() for d in v),
+                                "badPatients": sum(any(d < BAD_DICE for d in v) for v in values.values())}
         baselines.append(entry)
     degraded = []
     for method, name in DEGRADED_NAMES.items():
         for structure in STRUCTURES:
             group = grouped[(method, structure)]
-            flagged = [row for row in group if row["agreement"] == "" or float(row["agreement"]) < DEFAULT_THRESHOLD]
+            flags = stretch_flags(group, [-math.inf if row["agreement"] == "" else float(row["agreement"]) for row in group])
+            flagged = [row for row, flag in zip(group, flags) if flag]
             bad = [row for row in group if float(row["dice"]) < BAD_DICE]
-            caught = sum(row["agreement"] == "" or float(row["agreement"]) < DEFAULT_THRESHOLD for row in bad)
+            caught = sum(flag for row, flag in zip(group, flags) if float(row["dice"]) < BAD_DICE)
             low, high = clopper_pearson(caught, len(bad))
-            degraded.append({"anchors": name, "structure": structure, "display": DISPLAY[structure],
+            degraded.append({"badPatients": len({row["patient"] for row in bad}),"anchors": name, "structure": structure, "display": DISPLAY[structure],
                              "anchorDice": statistics.fmean(float(row["anchor_dice"]) for row in group),
                              "meanDice": statistics.fmean(float(row["dice"]) for row in group),
                              "frames": len(group), "flagged": len(flagged), "bad": len(bad), "badCaught": caught,
                              "ciLow": low, "ciHigh": high})
     return {"patients": patients, "baselines": baselines, "degraded": degraded}
+
+
+EXPERT_SUMMARY = REPO_ROOT / "outputs/expert_endpoints/summary.json"
+EXPERT_METHODS = {"copy": "Copy the anchor", "track": "Optical flow from the anchor", "unet": "U-Net on the far frame"}
+
+
+def expert_endpoints(path: Path, model_version: str) -> dict[str, Any] | None:
+    """Propagation scored against the expert ED/ES masks only (expert_endpoint_eval.py); None until it has run."""
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data["model_version"] != model_version:
+        raise SystemExit(f"{path} was computed with model {data['model_version']}, not the selected {model_version}.")
+    test = data["splits"]["test"]
+    if test[STRUCTURES[0]]["copy"]["patients"] != 50:
+        raise SystemExit(f"{path} does not cover the 50 test patients; finish expert_endpoint_eval.py first.")
+    rows = []
+    for method, name in EXPERT_METHODS.items():
+        entry: dict[str, Any] = {"method": method, "display": name}
+        for structure in STRUCTURES:
+            e = test[structure][method]
+            entry[structure] = {"meanDice": e["mean"], "ciLow": e["low"], "ciHigh": e["high"], "bad": e["bad_frames"],
+                                "badPatients": e["bad_patients"], "frames": e["frames"]}
+        rows.append(entry)
+    return {"split": "test", "methods": rows}
 
 
 def timing_metrics(loop_dir: Path) -> dict[str, Any]:
@@ -462,6 +516,34 @@ def segmentation_metric_lines(metrics: list[dict[str, Any]] | None) -> list[str]
     return lines + [""]
 
 
+def interval_cell(e: dict[str, Any]) -> str:
+    """'0.931 (0.927-0.935) [7 / 1 pt]': mean Dice, its interval over patients, frames below 0.80 / patients."""
+    return f"{e['meanDice']:.3f} ({e['ciLow']:.3f}-{e['ciHigh']:.3f}) [{e['bad']} / {e['badPatients']} pt]"
+
+
+def reference_caveat_lines(summary: dict[str, Any]) -> list[str]:
+    """What the in-between reference masks can and cannot show, and the results against the expert masks alone."""
+    lines = ["## Read this first: what the propagated-frame Dice measures", "",
+             "CAMUS's expert drew masks only at ED and ES. The masks of the frames in between come with the NIfTI release, "
+             "and their origin is not documented. A method that never looks at the images (the ED mask blended into the "
+             "ES mask by signed distance) matches them better than any method here (first row of the baselines below: "
+             "Dice 0.994 / 0.978 / 0.988, no frame below 0.80). So the propagated-frame Dice, the bad frames and the "
+             "flag recall measure closeness to those reference masks; they are not accuracy against an expert. The weight "
+             "w = 0 and the finding that U is a weak error signal were measured against the same masks and are provisional.",
+             "", "### Against the expert masks only (test patients)", ""]
+    expert = summary.get("expertEndpoints")
+    if expert is None:
+        return lines + ["Not yet available: run `services/inference/scripts/expert_endpoint_eval.py`.", ""]
+    lines += ["One expert mask (ED or ES) is the only anchor; the loop is propagated across the whole half cycle and the "
+              "far frame is compared with the other expert mask, both directions (200 comparisons per structure). This "
+              "is harder than production, where no untrusted frame is more than half a stretch from a trusted one. Mean "
+              "Dice (95% interval over patients) [frames below 0.80 / patients].", "",
+              "| Method | " + " | ".join(DISPLAY[s] for s in STRUCTURES) + " |", "|---|" + "---:|" * len(STRUCTURES)]
+    for entry in expert["methods"]:
+        lines.append(f"| {entry['display']} | " + " | ".join(interval_cell(entry[s]) for s in STRUCTURES) + " |")
+    return lines + [""]
+
+
 def current_method_lines(summary: dict[str, Any]) -> list[str]:
     """The anchor-tracking results, then the baselines and degraded anchors."""
     temporal, robust = summary.get("temporalCalibration"), summary.get("robustness")
@@ -478,8 +560,9 @@ def current_method_lines(summary: dict[str, Any]) -> list[str]:
         f"{overall['patientsWithBadMasks']} patients with low-Dice masks.",
         "",
         "Project checks on this reference-anchor benchmark: mean propagated Dice target ≥0.85 and "
-        "observed low-Dice catch target ≥90%. Approved-mask Dice ≥0.90 and reviewer time still require "
-        "the independent review study. Adjacent frames from the same patient are correlated.",
+        "observed low-Dice catch target ≥90%, both against the in-between reference masks (see above). Approved-mask "
+        "Dice ≥0.90 and reviewer time still require the independent review study. Adjacent frames from the same "
+        "patient are correlated: count the patients, not the frames.",
         "",
         "| Structure | Split | Mean Dice | Frames flagged | Dice < 0.80 caught | Dice < 0.85 caught |",
         "|---|---|---:|---:|---:|---:|",
@@ -494,17 +577,19 @@ def current_method_lines(summary: dict[str, Any]) -> list[str]:
     lines += ["### Baselines (test patients, reference anchors)", ""]
     if robust is None:
         return lines + ["Not yet available: run `robustness_eval.py`.", ""]
-    lines += ["Mean Dice of the propagated frames; frames below Dice 0.80 in brackets.", "",
+    lines += ["Mean Dice of the propagated frames with its 95% interval over patients; in brackets, frames below Dice 0.80 "
+              "and the patients they come from. The first row never looks at the images.", "",
               "| Method | " + " | ".join(DISPLAY[s] for s in STRUCTURES) + " |", "|---|" + "---:|" * len(STRUCTURES)]
     for entry in robust["baselines"]:
-        lines.append(f"| {entry['display']} | " + " | ".join(f"{entry[s]['meanDice']:.3f} ({entry[s]['bad']})" for s in STRUCTURES) + " |")
+        lines.append(f"| {entry['display']} | " + " | ".join(interval_cell(entry[s]) for s in STRUCTURES) + " |")
     lines += ["", "### Degraded anchors (test patients)", "",
               "The production method with anchors made less exact, as an annotator might draw them. Anchor Dice: the "
               "degraded anchors against the reference. R = A, flagged when R < 0.80.", "",
               "| Anchors | Structure | Anchor Dice | Mean Dice | Flagged | Dice < 0.80 caught |",
               "|---|---|---:|---:|---:|---:|"]
     for entry in robust["degraded"]:
-        caught = "none below 0.80" if entry["bad"] == 0 else f"{entry['badCaught']} / {entry['bad']}{percent_interval(entry['ciLow'], entry['ciHigh'])}"
+        caught = ("none below 0.80" if entry["bad"] == 0 else
+                  f"{entry['badCaught']} / {entry['bad']} from {entry['badPatients']} pt{percent_interval(entry['ciLow'], entry['ciHigh'])}")
         lines.append(f"| {entry['anchors']} | {entry['display']} | {entry['anchorDice']:.3f} | {entry['meanDice']:.3f} "
                      f"| {entry['flagged']} / {entry['frames']} ({100 * entry['flagged'] / entry['frames']:.0f}%) | {caught} |")
     return lines + [""]
@@ -545,6 +630,7 @@ def markdown(summary: dict[str, Any]) -> str:
     for metric in summary["endpointMetrics"]:
         lines.append(f"| {metric['display']} | {metric['frames']} | {metric['diceMean']:.3f} ± {metric['diceSd']:.3f} | {metric['iouMean']:.3f} ± {metric['iouSd']:.3f} |")
     lines += segmentation_metric_lines(summary.get("segmentationMetrics"))
+    lines += reference_caveat_lines(summary)
     lines += current_method_lines(summary)
     lines += [
         "## Earlier baseline: independent U-Net on every frame",
@@ -580,7 +666,8 @@ def markdown(summary: dict[str, Any]) -> str:
         "",
         "With R = 1 - U, every propagated test frame is flagged at 0.80 (R stays around 0.6), and even the "
         "validation-selected thresholds send 52-76% of myocardium and left-atrium frames to review. The uncertainty "
-        "U barely separates good from bad frames; this is why the current method scores by agreement.",
+        "U barely separates good from bad frames against the in-between reference masks; this is why the current "
+        "method scores by agreement. Both conclusions are provisional until checked against per-frame expert masks.",
         "",
         "## End-to-end reviewed example (demonstration, not dataset aggregate)",
         "",
@@ -589,15 +676,21 @@ def markdown(summary: dict[str, Any]) -> str:
         "## Limitations",
         "",
         "- The anchors in every result are the CAMUS reference masks; the degraded-anchor test estimates the effect of less exact anchors, but no real annotator drew them.",
-        "- The effect on review time is unmeasured until the independent reviewer study (patients 0471-0490, 120 runs) is done.",
+        "- The in-between reference masks are of undocumented origin and an image-blind interpolation matches them almost "
+        "exactly, so they cannot show which method is more accurate between ED and ES; only ED and ES are expert-drawn.",
+        "- The effect on review time is unmeasured until the independent reviewer study (patients 0471-0490, 120 runs) is done. "
+        "Those patients are part of the test set already used for the method choices (propagation, the largest-region "
+        "cleanup, baselines), so they are not untouched data.",
         "- One dataset: CAMUS half-sequences run from ED to ES with smooth motion; other data, full cycles or other views may behave differently.",
-        "- Few frames fall below Dice 0.80 with anchor tracking, so the bad-frame recall has a wide confidence interval.",
+        "- Few frames fall below Dice 0.80 with anchor tracking, and they cluster in a few patients (myocardium: all 7 from "
+        "one patient; left atrium: 20 from 4), so the bad-frame recall rests on about five independent cases.",
         "",
         "## Evidence files",
         "",
         "- `outputs/metrics.csv`: held-out ED/ES segmentation metrics.",
         "- `outputs/calibration_temporal/frames.csv`: anchor-tracking calibration (validation and test).",
-        "- `outputs/robustness/frames.csv`: baselines and degraded anchors (test).",
+        "- `outputs/robustness/frames.csv`: baselines (with the image-blind shape interpolation) and degraded anchors (test).",
+        "- `outputs/expert_endpoints/frames.csv`: propagation scored against the expert ED/ES masks only (validation and test).",
         "- `outputs/video_eval/frames.csv` and `loops.csv`: complete 50-patient/100-loop cine evaluation of the earlier baseline.",
         "- `outputs/calibration/frames.csv`: calibration of the earlier baseline.",
         "- `outputs/mentor_demo/`: six end-to-end reviewed demonstration runs and exports.",
@@ -644,6 +737,9 @@ def whatsapp(summary: dict[str, Any]) -> str:
         f"• Independent U-Net baseline (MP4): LV Dice {propagation['LVCavity']['videoDiceMean']:.3f}, myocardium {propagation['Myocardium']['videoDiceMean']:.3f}, LA {propagation['LeftAtrium']['videoDiceMean']:.3f}, overall {summary['propagationOverall']['overallVideoDice']:.3f}. All propagated masks were flagged at 0.80.\n"
         "• MP4 vs original NIfTI: <0.001 difference in mean Dice for every structure\n"
         f"• Historical scripted demo with reference-selected corrections, same non-anchor frames: {demo['meanDiceBeforeReview']:.4f} → {demo['meanDiceAfterReview']:.4f} ({demo['meanDiceImprovement']:+.4f})\n"
+        "• Caveat: only ED/ES masks are expert-drawn; an image-blind interpolation matches the in-between reference "
+        "masks almost exactly (Dice 0.994/0.978/0.988), so propagated-frame Dice measures closeness to them, not expert "
+        "accuracy.\n"
         "• Approved-mask accuracy and reviewer time still require the independent review study.\n"
         "• Full report includes dataset split, calibration, timing, best/median/worst examples and evidence-file paths.\n"
         "CAMUS-derived visual files are private and should only be shared with the professor/team."
@@ -668,6 +764,7 @@ def main() -> None:
     temporal = temporal_calibration(TEMPORAL_FRAMES)
     robust = robustness(ROBUSTNESS_FRAMES)
     detailed = segmentation_metrics(DETAILED_DIR, model["version"])
+    expert = expert_endpoints(EXPERT_SUMMARY, model["version"])
     timing = timing_metrics(REPO_ROOT / "outputs/video_eval/loops")
     reviewed = review_demo(REPO_ROOT / "outputs/mentor_demo/README.md", args.root)
     service_status = json.loads((REPO_ROOT / "outputs/video_eval/loops/_service.json").read_text(encoding="utf-8"))
@@ -688,6 +785,7 @@ def main() -> None:
         "temporalCalibration": temporal,
         "robustness": robust,
         "segmentationMetrics": detailed,
+        "expertEndpoints": expert,
         "timing": timing,
         "reviewDemo": reviewed,
     }
@@ -720,6 +818,8 @@ def main() -> None:
             archive.write(ROBUSTNESS_FRAMES, "evaluation_data/robustness/frames.csv")
         if detailed is not None:
             archive.write(DETAILED_DIR / "frames.csv", "evaluation_data/detailed_metrics/frames.csv")
+        if expert is not None:
+            archive.write(EXPERT_SUMMARY.with_name("frames.csv"), "evaluation_data/expert_endpoints/frames.csv")
     partial.replace(package)
     print(f"Verified full held-out test coverage and wrote the report package to {args.out}")
     print(whatsapp(summary).replace("•", "-").replace("→", "->"))

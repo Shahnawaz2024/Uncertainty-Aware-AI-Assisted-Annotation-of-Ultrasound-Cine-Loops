@@ -98,6 +98,33 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
     }
 
     [DbFact]
+    public async Task A_stretch_scored_by_agreement_goes_to_review_as_a_whole()
+    {
+        // Two stretches (anchors 0, 10, 19). One frame of the first is below the threshold; the second stays clear.
+        Factory.Model.AgreementByFrame[4] = 0.70;
+        foreach (var index in new[] { 1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18 })
+        {
+            Factory.Model.AgreementByFrame[index] = 0.86;
+        }
+
+        using var s = await SubmittedLoopAsync(20, [0, 10, 19]);
+        var queue = await QueueAsync(s.Reviewer, s.LoopId);
+
+        Assert.Equal([4, 1, 2, 3, 5, 6, 7, 8, 9], Pending(queue)); // lowest score first, then frame order
+        Assert.Equal(("LowAgreement", 0.70), (Frame(queue, 4).GetProperty("flagReason").GetString(), Frame(queue, 4).GetProperty("score").GetDouble()));
+        foreach (var index in new[] { 1, 2, 3, 5, 6, 7, 8, 9 })
+        {
+            Assert.Equal(("WeakStretch", true, 0.86), (Frame(queue, index).GetProperty("flagReason").GetString(),
+                Frame(queue, index).GetProperty("isFlagged").GetBoolean(), Frame(queue, index).GetProperty("score").GetDouble()));
+        }
+
+        foreach (var index in Enumerable.Range(11, 8))
+        {
+            Assert.False(Frame(queue, index).GetProperty("isFlagged").GetBoolean());
+        }
+    }
+
+    [DbFact]
     public async Task RC03_rejecting_frame_8_re_propagates_only_frames_5_to_13_between_the_nearest_trusted_frames()
     {
         using var s = await SubmittedLoopAsync(20, [0, 19]);

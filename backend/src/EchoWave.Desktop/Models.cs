@@ -129,7 +129,8 @@ public sealed record EvaluationSummary(
     ReviewDemoMetric ReviewDemo,
     TemporalCalibration? TemporalCalibration = null,
     RobustnessReport? Robustness = null,
-    IReadOnlyList<SegmentationMetric>? SegmentationMetrics = null);
+    IReadOnlyList<SegmentationMetric>? SegmentationMetrics = null,
+    ExpertEndpointsReport? ExpertEndpoints = null);
 
 // Structure-wise (pixel, mean ± SD over images) and lesion-wise (connected regions, BraTS matching) metrics on the test
 // patients; null until detailed_metrics.py has run.
@@ -173,16 +174,22 @@ public sealed record TemporalOverall(int Frames, int Flagged, int Bad, int BadCa
 
 // Baselines and degraded anchors on the test patients (robustness_eval.py); null until it has run.
 public sealed record RobustnessReport(int Patients, IReadOnlyList<BaselineMetric> Baselines, IReadOnlyList<DegradedMetric> Degraded);
-public sealed record StructureDice(double MeanDice, int Bad)
+// CiLow / CiHigh: 95% interval from resampling patients; BadPatients: how many patients the frames below 0.80 come from.
+public sealed record StructureDice(double MeanDice, int Bad, double? CiLow = null, double? CiHigh = null, int? BadPatients = null)
 {
-    public override string ToString() => $"{MeanDice:0.000}  ({Bad} below 0.80)";
+    public override string ToString() =>
+        $"{MeanDice:0.000}" + (CiLow is null || CiHigh is null ? "" : $" ({CiLow:0.000}–{CiHigh:0.000})")
+        + $"  [{Bad} below 0.80" + (BadPatients is null ? "]" : $" / {BadPatients} pt]");
 }
+
+// Propagation scored against the expert ED/ES masks only (expert_endpoint_eval.py); null until it has run.
+public sealed record ExpertEndpointsReport(string Split, IReadOnlyList<BaselineMetric> Methods);
 public sealed record BaselineMetric(string Method, string Display, StructureDice LVCavity, StructureDice Myocardium, StructureDice LeftAtrium);
-public sealed record DegradedMetric(string Anchors, string Structure, string Display, double AnchorDice, double MeanDice, int Frames, int Flagged, int Bad, int BadCaught, double? CiLow, double? CiHigh)
+public sealed record DegradedMetric(string Anchors, string Structure, string Display, double AnchorDice, double MeanDice, int Frames, int Flagged, int Bad, int BadCaught, double? CiLow, double? CiHigh, int? BadPatients = null)
 {
     public string FlaggedText => $"{Flagged} / {Frames} ({100.0 * Flagged / Frames:0}%)";
     public string CaughtText => Bad == 0 ? "none below 0.80"
-        : $"{BadCaught} / {Bad}" + (CiLow is null || CiHigh is null ? "" : $" (95% CI {100 * CiLow:0}–{100 * CiHigh:0}%)");
+        : $"{BadCaught} / {Bad}" + (BadPatients is null ? "" : $" from {BadPatients} pt") + (CiLow is null || CiHigh is null ? "" : $" (95% CI {100 * CiLow:0}–{100 * CiHigh:0}%)");
 }
 
 public sealed record EvaluationDataset(
