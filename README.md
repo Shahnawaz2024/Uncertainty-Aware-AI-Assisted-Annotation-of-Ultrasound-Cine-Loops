@@ -109,15 +109,20 @@ python -m pytest                                                # all tests; CAM
 | Endpoint | In | Out |
 |---|---|---|
 | `GET /v1/health` | | `model_id`, `model_version` (SHA-256 prefix of the model file), `device`, `ready`, `busy` |
-| `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A, null for the U-Net) |
+| `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A; null with the per-frame U-Net) |
 | `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, or a video `.mp4` / `.mpg` / `.mpeg` / `.avi`; 2 to 300 frames) | `frame_count`, `width`, `height`, `frame_rate` (fps a video states; null for NIfTI), `frames[]` (base64 8-bit PNG) |
 | `POST /v1/change-scores` | multipart: `frames` (every frame of the loop in order, 8-bit PNG, 2 to 300) | per frame: `index`, `motion` (mean Farneback flow, px at 128 x 128), `appearance` (1 − SSIM), `score` (equal-weight mean of the two as shares of the loop; adds up to 1); `size`, `weights` |
 
 - Every request needs the `X-Service-Key` header. `X-Request-Id` is logged with model, device and time, and echoed back.
 - Errors are `{code, message, details}`: 401 `unauthorized`, 409 `model_mismatch`, 422 `invalid_request`, 500 `internal_error`.
 - Requests run one at a time. Both ends of an interval must be trusted, and trusted masks come back byte for byte.
-- An untrusted frame's mask is the U-Net prediction plus post-processing. U is the mean of H / log 4 over a band
-  3 px either side of its contour, from 10 MC-dropout passes (seeded, so repeatable). U is null for an empty mask.
+- An untrusted frame's mask comes from tracking (the default since 2026-11-28, `temporal.py`): each trusted mask is
+  carried forwards and backwards with dense optical flow; pixels both tracks agree on are kept, the U-Net decides where
+  they disagree (or the U-Net mask is used when a track is lost), and only the largest connected region is kept. A is
+  the Dice of the two tracks, measured before that cleanup. `ECHOWAVE_TEMPORAL_PROPAGATION=false` restores the
+  per-frame U-Net (A null). U is the mean of H / log 4 over a band 3 px either side of the contour, from 10
+  MC-dropout passes (seeded, so repeatable). U is null for an empty mask.
+- Reliability in the API is R = A when A exists (w = 0, DECISIONS 33), otherwise 1 − U; flagged below 0.80.
 
 First end-to-end results (ED/ES reference masks as anchors, 2026-11-12, Apple M5 on MPS):
 
@@ -201,7 +206,7 @@ dotnet run --project backend/src/EchoWave.Desktop                     # WPF clie
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
-dotnet test backend/EchoWave.sln                                      # 159 tests; database tests skip without PostgreSQL
+dotnet test backend/EchoWave.sln                                      # 160 tests; database tests skip without PostgreSQL
 ```
 In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
@@ -235,7 +240,7 @@ The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_A
 | `POST /cine-loops/{id}/approval` | Reviewer | Approve: writes Approved version vN+1 and locks the loop |
 | `GET /cine-loops/{id}/versions`, `.../versions/{n}`, `.../versions/{n}/frames/{f}/mask` | assigned | Version history, a version's manifest, its masks (read-only) |
 | `GET /cine-loops/{id}/history`, `.../frames/{n}/revisions` | assigned | The audit trail; one frame's stored record with every revision |
-| `POST /export-jobs`, `GET /export-jobs/{id}`, `.../file` | Manager, Reviewer | Export approved loops (`loopIds`, `taskId` or `datasetId`); the ZIP |
+| `POST /export-jobs`, `GET /export-jobs/{id}`, `.../file` | Manager | Export approved loops (`loopIds`, `taskId` or `datasetId`); the ZIP |
 
 Errors are `{code, message, details}` with the codes of LLD 11.1: E01 401, E02 403 or 409, E03 and E04 400, E05, E06,
 E08, E09 and E10 409, E07 503, plus `Validation` (400 or 409) and `NotFound` (404).
