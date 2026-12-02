@@ -132,12 +132,15 @@ specificity is undefined, so the pixel specificity is reported. LV cavity / myoc
 | Set | Dice | IoU | Sensitivity | Specificity | Lesion-wise Dice | Extra regions |
 |---|---|---|---|---|---|---|
 | U-Net, ED/ES images (200) | 0.939 / 0.886 / 0.891 | 0.887 / 0.797 / 0.809 | 0.949 / 0.886 / 0.954 | 0.993 / 0.986 / 0.991 | same as Dice | 0 |
-| Propagated, current method (1593 each) | 0.960 / 0.931 / 0.939 | 0.924 / 0.872 / 0.888 | 0.961 / 0.930 / 0.955 | 0.996 / 0.992 / 0.996 | 0.948 / 0.894 / 0.926 | 21 / 67 / 23 |
+| Propagated, current method (1593 each) | 0.960 / 0.931 / 0.939 | 0.924 / 0.872 / 0.888 | 0.961 / 0.930 / 0.955 | 0.996 / 0.992 / 0.996 | same as Dice (was 0.948 / 0.894 / 0.926) | 0 (was 21 / 67 / 23) |
 | Propagated, U-Net alone | 0.934 / 0.878 / 0.891 | 0.877 / 0.784 / 0.808 | 0.940 / 0.876 / 0.950 | 0.993 / 0.986 / 0.991 | same as Dice | 0 |
 
-Every reference region is found in every set. The current method's lesion-wise scores are lower than its pixel
-scores because tracking leaves small detached fragments in 1–4% of frames (most in the myocardium); each counts as a
-false-positive lesion. Keeping only the region connected to the main mask would remove them; not done yet.
+Every reference region is found in every set. Every reference mask in the test set is a single region, but tracking
+left small detached pieces in 147 of 4779 propagated masks (most in the myocardium), each a false-positive lesion. Since
+2026-11-29 `fuse_masks` keeps only the largest connected region (holes are kept, so a closed myocardium ring is not
+filled), measured after A, which is computed on the two tracks as they are. Rerun on all patients: no extra region is
+left and the lesion-wise Dice and IoU now equal the pixel values (myocardium lesion-wise Dice 0.894 → 0.931); pixel
+Dice, the flags (6 / 137 / 273 on test) and the 27 of 27 masks below Dice 0.80 caught are unchanged to four decimals.
 
 ### Paired review-impact study
 

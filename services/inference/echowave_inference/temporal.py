@@ -45,12 +45,24 @@ def bidirectional_masks(images: list[Gray], anchors: dict[int, Gray]) -> dict[in
     return result
 
 
+def largest_region(mask: Mask) -> Mask:
+    """Only the largest connected region (8-connectivity). Each target structure is one region, so smaller pieces
+    are tracking leftovers. Holes are kept: a closed myocardium ring must not be filled."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    if count <= 2:  # background plus at most one region
+        return mask
+    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return labels == largest
+
+
 def fuse_masks(forward: Mask, backward: Mask, segmentation: Mask) -> tuple[Mask, float]:
-    """Use directional consensus where both masks agree and U-Net elsewhere."""
+    """Use directional consensus where both masks agree and U-Net elsewhere; keep the largest region.
+
+    The agreement A is measured on the two tracks as they are, before the cleanup."""
     area = int(forward.sum() + backward.sum())
     overlap = forward & backward
     agreement = 2 * int(overlap.sum()) / area if area else 0.0
     # If tracking loses an entire mask, retain the image-based segmentation.
     if not forward.any() or not backward.any():
-        return segmentation, agreement
-    return overlap | ((forward ^ backward) & segmentation), agreement
+        return largest_region(segmentation), agreement
+    return largest_region(overlap | ((forward ^ backward) & segmentation)), agreement
