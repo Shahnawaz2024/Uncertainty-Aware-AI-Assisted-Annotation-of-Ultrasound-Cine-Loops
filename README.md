@@ -161,6 +161,22 @@ JSON outputs. It writes `outputs/professor_report/evaluation_report.md`, `demo_s
 `EchoWave_professor_material.zip`. The WPF Manager's **Model evaluation** page reads that JSON.
 It refuses incomplete inputs instead of filling gaps with demonstration values.
 
+**Evaluation scripts** (no service needed; each resumes from `outputs/<name>/patients/`):
+
+```bash
+python services/inference/scripts/calibrate_threshold.py --temporal  # validation + test, R with the backend's w = 0
+python services/inference/scripts/choose_reliability.py              # compares weights on validation
+python services/inference/scripts/robustness_eval.py                 # baselines (incl. image-blind shape interpolation), degraded anchors
+python services/inference/scripts/detailed_metrics.py                # structure-wise and lesion-wise metrics
+python services/inference/scripts/expert_endpoint_eval.py            # propagation scored against the expert ED/ES masks only (~6 min)
+```
+
+**Caveat on the in-between reference masks.** CAMUS's expert drew only ED and ES. The masks of the frames in between
+are of undocumented origin, and an image-blind interpolation of the ED and ES masks matches them almost exactly (test
+Dice 0.994 / 0.978 / 0.988). Propagated-frame Dice therefore measures closeness to those masks, not expert accuracy;
+`expert_endpoint_eval.py` gives the expert-only view. Means come with 95% intervals over patients, and bad frames with
+the number of patients they come from. Details: DECISIONS.md, "The in-between reference masks".
+
 Each loop is written in its stored order (ED first, ES last, checked against `Info_<view>.cfg`) at the `FrameRate`
 of that file (43.8–56.6 fps). MP4 needs even sizes, so 72 loops get one black row or column (DECISIONS.md, 17).
 `evaluate_videos.py` decodes every video and its NIfTI file through `/v1/decode` and propagates ED to ES with the

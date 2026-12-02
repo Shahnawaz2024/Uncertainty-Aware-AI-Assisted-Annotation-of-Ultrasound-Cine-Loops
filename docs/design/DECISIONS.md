@@ -37,7 +37,7 @@ these, fold it into the LLD. If you disagree, change the code to match the team'
 | 30 | CI database | The workflow's PostgreSQL 16 container uses `trust` authentication, so no password is kept in the repository; `ECHOWAVE_REQUIRE_TEST_DB=1` turns a missing database into failed tests instead of skipped ones. PyTorch comes from the CPU-only index to keep the download small | A CI run must not pass by skipping the database and API tests | `.github/workflows/ci.yml`, `TestDatabase` |
 | 31 | Change score | Brief M7, not LLD 3.2's mean absolute difference (agreed with the user on 2026-11-18). Frames shrunk to 128 x 128 (area interpolation) and blurred (Gaussian 5 x 5, σ 1), as LLD 3.2 says. Frame i against i − 1: motion = mean Farneback optical-flow length (pyramid 0.5, 3 levels, window 15, 3 iterations, poly_n 5, σ 1.2), appearance = 1 − SSIM (scikit-image, data range 255); below 0.01 px and 1e-4 they count as 0 (Farneback finds ~3e-5 px between identical frames). "Normalised over the loop" = each divided by its loop total, so each is a share of the change; score = 0.5 × motion share + 0.5 × appearance share; frame 0 = 0; the scores add up to 1. The weights are equal, as the brief asks; on 10 CAMUS loops the two measures agree (Spearman 0.68 median) and the LLD score proposes the same anchors, so the 25% rule sees no difference | Dividing by the total keeps the proportions the 25% rule works on; min–max scaling would set the quietest frame to 0 | `echowave_inference/change.py` |
 | 32 | Anchor proposal endpoint | `GET /api/cine-loops/{id}/anchor-proposal` for the Manager and the task's people, in any status: it scores the frames each time (about 0.1 s), runs `AnchorProposal.Propose`, and returns the proposal with every frame's scores and each stretch's share. It saves nothing and writes no audit row (no state changes); the Annotator saves anchors with `PUT .../anchors`. E07 when the service cannot be reached | LLD 10.3 lists no endpoint for UC-13 | `AnchorSelectionService` |
-| 33 | Reliability weight w = 0 | `Reliability.StartingWeight` is 0, so R = A whenever the agreement exists (U still scores a frame without A, and is still shown). A flagged frame with both parts then always gives "Low agreement", since U is not part of R. The threshold stays at the LLD's 0.80 and the bad frame at Dice < 0.80 (NFR-AC-03). Chosen on validation patients 401–450 of the anchor-tracking calibration (2026-11-26, see the finding below); the user asked for the change on 2026-11-26 | LLD 3.2 starts at w = 0.5 and says to adjust it; on validation every share given to U made R rank frames worse | `Reliability`, `services/inference/scripts/choose_reliability.py` |
+| 33 | Reliability weight w = 0 | `Reliability.StartingWeight` is 0, so R = A whenever the agreement exists (U still scores a frame without A, and is still shown). A flagged frame with both parts then always gives "Low agreement", since U is not part of R. The threshold stays at the LLD's 0.80 and the bad frame at Dice < 0.80 (NFR-AC-03). Chosen on validation patients 401–450 of the anchor-tracking calibration (2026-11-26, see the finding below); the user asked for the change on 2026-11-26 | LLD 3.2 starts at w = 0.5 and says to adjust it; on validation every share given to U made R rank frames worse. **Provisional (2026-12-03):** "worse" was measured against the in-between reference masks, which an image-blind interpolation matches almost exactly (finding "The in-between reference masks"); recheck against per-frame expert masks | `Reliability`, `services/inference/scripts/choose_reliability.py` |
 
 ## Not built yet (later phases)
 
@@ -60,6 +60,10 @@ At the starting threshold of 0.80 every frame is flagged (100% caught, 100% revi
 propagated frames on the test patients is 0.934, 0.878 and 0.891, above the 0.85 of TC-EW-NF03. Per LLD 3.2 step 4
 ("if R predicts errors poorly, raise the threshold rather than trusting the score"), the thresholds stay at 0.80
 until the team decides; SAM 2's agreement A, or a structure-specific uncertainty, may separate good and bad frames better.
+
+Provisional (2026-12-03): the true Dice here is against the in-between reference masks, not expert masks. An
+image-blind interpolation matches those masks almost exactly, so a frame where the image-based U-Net departs from them
+need not be wrong; this finding may say more about the reference than about U (see "The in-between reference masks").
 
 ### Bidirectional tracking experiment
 
@@ -142,6 +146,42 @@ filled), measured after A, which is computed on the two tracks as they are. Reru
 left and the lesion-wise Dice and IoU now equal the pixel values (myocardium lesion-wise Dice 0.894 → 0.931); pixel
 Dice, the flags (6 / 137 / 273 on test) and the 27 of 27 masks below Dice 0.80 caught are unchanged to four decimals.
 
+### The in-between reference masks (2026-12-03)
+
+CAMUS's expert drew masks only at ED and ES (CAMUS website and Leclerc et al. 2019). The half-sequence masks
+(`*_half_sequence_gt`) of the frames in between come with the NIfTI release and their origin is not documented; even at
+ED and ES they are not the expert files (none of 200 test images identical, median Dice 0.996). Every propagated-frame
+result above is scored against them, and the anchors there are their ED and ES masks.
+
+An image-blind baseline matches them almost exactly. `evaluation.shape_interpolation` blends the ED mask into the ES
+mask by signed distance, in proportion to the frame's position, and never reads an image; it is now the first row of
+`robustness_eval.py`. Test patients, mean Dice (95% interval over patients), LV cavity / myocardium / left atrium:
+shape interpolation 0.994 (0.993–0.994) / 0.978 (0.975–0.980) / 0.988 (0.987–0.989), no frame below 0.80; production
+0.960 / 0.931 / 0.939. Poor-quality images score no lower than good ones. Real per-frame tracings could not be matched
+this closely without the image, so these masks are most likely interpolated or propagated from ED and ES. Consequences:
+- The propagated-frame Dice, the "bad frames", the flag recall (27 of 27) and the baseline ranking measure closeness
+  to these masks, not accuracy against an expert. The 27 bad frames also come from only 5 patients (myocardium 7 from
+  one, left atrium 20 from four): 95% lower bounds on recall 0.59 and 0.83, with frames treated as independent.
+- Decision 33 (w = 0) and the weak-U finding are provisional: a frame where the image-based U-Net departs from a
+  smooth reference may be right.
+
+**Against the expert masks only.** `expert_endpoint_eval.py` (results in `outputs/expert_endpoints/`, private) makes
+one expert mask the only anchor, propagates across the whole half cycle (11–29 frames, median 17) and compares the far
+frame with the other expert mask, both directions: 200 comparisons per structure and split. Test patients:
+
+| Method | LV cavity | Myocardium | Left atrium |
+|---|---|---|---|
+| Copy the anchor (no motion) | 0.759 (0.742–0.776) | 0.662 (0.642–0.682) | 0.773 (0.750–0.795) |
+| Optical flow from the anchor | 0.917 (0.911–0.923); 1 below 0.80 / 1 patient | 0.856 (0.847–0.863); 16 / 8 | 0.859 (0.845–0.873); 34 / 19 |
+| U-Net on the far frame | 0.939 (0.934–0.944); 1 / 1 | 0.886 (0.880–0.891); 5 / 5 | 0.891 (0.880–0.900); 8 / 6 |
+
+Validation patients give the same order (tracking 0.906 / 0.842 / 0.857, U-Net 0.939 / 0.878 / 0.902). Tracking drifts
+over a whole half cycle and the U-Net, which looks at the frame, does better on every structure. Production never
+tracks this far (every untrusted frame lies between two trusted ones), so this does not rank the production method,
+but it shows the in-between masks favour tracking over the U-Net, the opposite of what the expert masks show. The
+method choice (tracking fused with the U-Net), w = 0 and the flags need per-frame expert truth to settle: a
+clinician tracing one middle frame on 20–40 validation loops would be enough to start.
+
 ### Paired review-impact study
 
 Use held-out patients 0471–0490, both views and three structures, with one validation-selected threshold per
@@ -151,6 +191,12 @@ anchors. The reviewer sees the queue head's cine image and current generated mas
 before viewing reference masks or frame Dice. Corrections come from independently drawn binary PNGs.
 The script records the action sequence and compares the same non-anchor indices in the submitted and
 approved versions. `--summarize-review outputs/paired_review` requires all 120 runs before reporting impact.
+
+Not untouched data (noted 2026-12-03): patients 0471–0490 belong to the test set 451–500, which was already used to
+choose anchor tracking (four sampled test loops), the largest-region cleanup and the baselines. CAMUS has no patient
+left that no decision has seen (1–400 trained the model, 401–450 chose the epoch and w), so the study keeps these
+patients and every report of it must state the overlap. Its "approved-mask Dice" is also against the in-between
+reference masks, with the limits of the finding above.
 
 ## Finding: the MP4 videos give the same result as the NIfTI files (2026-11-17)
 

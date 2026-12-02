@@ -4,7 +4,9 @@
 
 For every half-sequence, the ED and ES reference masks are the anchors. Use --temporal to evaluate
 anchor tracking and mask fusion as well as the default per-frame U-Net. Each propagated frame gets
-its true Dice and its score R. An empty mask gets R = 0. For each structure, the threshold is
+its true Dice and its score R, computed as the backend does (Reliability.Score) with WEIGHT = 0, the backend's
+current weight (DECISIONS 33): R = w(1 - U) + (1 - w)A when both exist, 1 - U or A when only one does, 0 for an empty
+mask. choose_reliability.py compares other weights from the U and A columns. For each structure, the threshold is
 the lowest one that flags at least 90% of the frames whose true Dice is below 0.80 (NFR-AC-03), on the validation
 patients (401-450). It is then checked once on the test patients (451-500). Reported per structure: the rank
 correlation between R and Dice, the share of bad frames caught and the share of all frames sent to review.
@@ -36,6 +38,7 @@ DEFAULT_OUT = REPO_ROOT / "outputs" / "calibration"
 BAD_DICE = 0.80  # NFR-AC-03: a propagated frame below this Dice is a bad frame ...
 CATCH = 0.90  # ... and at least 90% of bad frames must be flagged
 START_THRESHOLD = 0.80
+WEIGHT = 0.0  # Reliability.StartingWeight in the backend (DECISIONS 33); LLD 3.2 started at 0.5
 
 
 def dice(a: np.ndarray, b: np.ndarray) -> float:
@@ -51,9 +54,25 @@ def read_rows(path: Path) -> list[dict]:
     def number(value: str) -> float | None:
         return None if value == "" else float(value)
 
+    rows = []
     with open(path, newline="") as file:
-        return [{**row, "frame": int(row["frame"]), "dice": float(row["dice"]), "uncertainty": number(row["uncertainty"]),
-                 "agreement": number(row["agreement"]), "score": number(row["score"])} for row in csv.DictReader(file)]
+        for row in csv.DictReader(file):
+            u, a, saved = number(row["uncertainty"]), number(row["agreement"]), number(row["score"])
+            # An empty mask has no contour, so no U, and was saved with R = 0. R is recomputed with the current weight,
+            # so rows saved by an earlier version (w = 0.5) are not mixed with new ones.
+            empty = saved == 0.0 and u is None
+            rows.append({**row, "frame": int(row["frame"]), "dice": float(row["dice"]), "uncertainty": u,
+                         "agreement": a, "score": reliability(u, a, empty)})
+    return rows
+
+
+def reliability(u: float | None, agreement: float | None, empty: bool, weight: float = WEIGHT) -> float | None:
+    """R as the backend computes it; None when neither part exists (always flagged)."""
+    if empty:
+        return 0.0
+    if u is not None and agreement is not None:
+        return round(weight * (1 - u) + (1 - weight) * agreement, 6)
+    return agreement if u is None else round(1 - u, 6)
 
 
 def write_rows(path: Path, rows: list[dict]) -> None:
@@ -108,12 +127,7 @@ def score_split(engine: UNetEngine, split: str, root: Path, limit: int | None = 
                         mask, agreement = fuse_masks(*tracks[label][index - start], mask)
                         if segmentation.entropy is not None:
                             u = contour_uncertainty(segmentation.entropy, mask, UNET_CLASSES)
-                    if not mask.any():
-                        r: float | None = 0.0  # an empty mask always gets R = 0
-                    elif u is not None and agreement is not None:
-                        r = round((1 - u + agreement) / 2, 6)
-                    else:
-                        r = agreement if u is None else round(1 - u, 6)
+                    r = reliability(u, agreement, empty=not mask.any())
                     patient_rows.append({
                         "split": split, "patient": patient, "view": view, "frame": index, "structure": structure,
                         "dice": dice(mask, reference[index] == label), "uncertainty": u, "agreement": agreement, "score": r,
@@ -210,7 +224,7 @@ def main() -> None:
 
     thresholds = {s: calibrate([r for r in rows if r["split"] == "val" and r["structure"] == s]) for s in STRUCTURE_LABELS}
     lines = [f"# Reliability threshold calibration (LLD 3.2), model {engine.model_version}", "",
-             ("Temporal fusion: R = (1 - U + A) / 2 when both signals are available. " if args.temporal
+             (f"Temporal fusion: R = {WEIGHT:g}(1 - U) + {1 - WEIGHT:g}A when both signals are available. " if args.temporal
               else "Independent U-Net: R = 1 - U when U is available. ")
              + "A frame is bad when its true Dice is "
              f"below {BAD_DICE:.2f}; the threshold is the lowest that flags at least {CATCH:.0%} of the bad validation frames.",

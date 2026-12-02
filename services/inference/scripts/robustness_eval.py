@@ -12,6 +12,9 @@ Methods with the reference anchors ("clean"):
   forward         optical flow from the first anchor only (one-directional tracking)
   nearest_track   optical flow from both anchors, keeping the track that started nearer
   fused           the production method: both tracks, the U-Net where they disagree; R = A
+  shape           no image at all: the reference ED and ES masks blended by signed distance, in proportion to the
+                  frame's position (evaluation.shape_interpolation). It shows how much of the score against these
+                  reference masks needs no image; see DECISIONS, "The in-between reference masks"
 
 Fused with degraded anchors, as a less exact annotator would draw them (the same frames and U-Net masks):
   erode3 / dilate3  anchors shrunk / grown by 3 px
@@ -19,7 +22,9 @@ Fused with degraded anchors, as a less exact annotator would draw them (the same
   mixed             each of the two anchors independently shrunk or grown by 0-3 px and moved by up to 3 px
 
 R = A (the agreement of the two tracks); a frame is flagged when R < 0.80. The Dice of each degraded anchor with the
-reference says how strong the degradation was. Each patient is saved under patients/ when done; rerunning resumes.
+reference says how strong the degradation was. Mean Dice comes with a 95% interval from resampling patients, and frames
+below 0.80 with the number of patients they come from (frames of one loop are not independent). Each patient is saved
+under patients/ when done; rerunning resumes, and adds the shape rows to patients saved before that baseline existed.
 Writes frames.csv and summary.md.
 """
 
@@ -31,17 +36,17 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from scipy.stats import beta
 
 from ultrasound import camus
 
 from echowave_inference.config import DEFAULT_MODEL_PATH, REPO_ROOT
 from echowave_inference.engine import STRUCTURE_LABELS, UNetEngine, resolve_device
+from echowave_inference.evaluation import bad_count, clopper_pearson, mean_with_interval, shape_interpolation
 from echowave_inference.temporal import bidirectional_masks, directional_masks, fuse_masks
 
 THRESHOLD = 0.80
 BAD_DICE = 0.80
-BASELINES = ("unet", "copy", "forward", "nearest_track", "fused")
+BASELINES = ("shape", "unet", "copy", "forward", "nearest_track", "fused")
 DEGRADED = ("erode3", "dilate3", "shift5", "mixed")
 FIELDS = ["patient", "view", "frame", "structure", "method", "anchor_dice", "dice", "agreement"]
 
@@ -125,6 +130,23 @@ def score_loop(engine: UNetEngine, patient: str, view: str, root: Path) -> list[
     return rows
 
 
+def shape_rows(patient: str, view: str, root: Path) -> list[dict]:
+    """The image-blind baseline: needs only the reference masks, so it is cheap to add to saved patients."""
+    _, reference = camus.load_sequence(patient, view, root)
+    if reference is None:
+        return []
+    info = camus.read_info(patient, view, root)
+    start, end = sorted((int(info["ED"]) - 1, int(info["ES"]) - 1))
+    rows = []
+    for structure, label in STRUCTURE_LABELS.items():
+        first, final = reference[start] == label, reference[end] == label
+        for index in range(start + 1, end):
+            mask = shape_interpolation(first, final, (index - start) / (end - start))
+            rows.append({"patient": patient, "view": view, "frame": index, "structure": structure, "method": "shape",
+                         "anchor_dice": 1.0, "dice": round(dice(mask, reference[index] == label), 6), "agreement": None})
+    return rows
+
+
 def read_rows(path: Path) -> list[dict]:
     with open(path, newline="") as file:
         return [{**row, "frame": int(row["frame"]), "anchor_dice": float(row["anchor_dice"]), "dice": float(row["dice"]),
@@ -140,13 +162,22 @@ def write_rows(path: Path, rows: list[dict]) -> None:
     temporary.replace(path)
 
 
-def interval(caught: int, total: int) -> str:
-    """Caught / total with the 95% Clopper-Pearson interval."""
-    if total == 0:
+def interval(caught: int, total: int, patients: int) -> str:
+    """Caught / total with the 95% Clopper-Pearson interval and the number of patients the bad frames come from.
+
+    The interval treats frames as independent; when they come from a few patients it is still too narrow."""
+    bounds = clopper_pearson(caught, total)
+    if bounds is None:
         return "none bad"
-    low = 0.0 if caught == 0 else float(beta.ppf(0.025, caught, total - caught + 1))
-    high = 1.0 if caught == total else float(beta.ppf(0.975, caught + 1, total - caught))
-    return f"{caught} / {total} (95% CI {100 * low:.0f}-{100 * high:.0f}%)"
+    low, high = bounds
+    return f"{caught} / {total} from {patients} patient{'s' * (patients != 1)} (95% CI {100 * low:.0f}-{100 * high:.0f}%)"
+
+
+def by_patient(rows: list[dict]) -> dict[str, list[float]]:
+    values: dict[str, list[float]] = {}
+    for row in rows:
+        values.setdefault(row["patient"], []).append(row["dice"])
+    return values
 
 
 def summary(rows: list[dict]) -> str:
@@ -155,19 +186,22 @@ def summary(rows: list[dict]) -> str:
     for r in rows:
         group[(r["method"], r["structure"])].append(r)
     names = {"unet": "U-Net alone", "copy": "Copy nearest anchor", "forward": "Optical flow, one direction",
-             "nearest_track": "Optical flow, nearer of two tracks", "fused": "Fused (production)"}
+             "nearest_track": "Optical flow, nearer of two tracks", "fused": "Fused (production)",
+             "shape": "Shape interpolation, no image"}
     patients = len({r["patient"] for r in rows})
     lines = ["# Baselines and degraded anchors (CAMUS test patients)", "",
              f"{patients} test patients, both views; ED and ES are the anchors, every frame between them is scored. "
              "Nothing here was used to choose a setting.", "",
              "## Baselines with the reference anchors", "",
-             "Mean Dice of the propagated frames (frames below Dice 0.80 in brackets).", "",
+             "Mean Dice of the propagated frames (95% interval over patients); frames below Dice 0.80 / patients "
+             "they come from. These are scored against the in-between reference masks, which the image-blind shape "
+             "interpolation matches best: read them as closeness to those masks, not as accuracy against an expert.", "",
              "| Method | " + " | ".join(structures) + " |", "|---|" + "---|" * len(structures)]
     for method in BASELINES:
         cells = []
         for s in structures:
-            values = [r["dice"] for r in group[(method, s)]]
-            cells.append(f"{np.mean(values):.3f} ({sum(v < BAD_DICE for v in values)})")
+            values = by_patient(group[(method, s)])
+            cells.append(f"{mean_with_interval(values)}; {bad_count(values, BAD_DICE)}")
         lines.append(f"| {names[method]} | " + " | ".join(cells) + " |")
     lines += ["", "## Fused with degraded anchors", "",
               "R = A, flagged when R < 0.80. Anchor Dice: the degraded anchors against the reference.", "",
@@ -179,9 +213,10 @@ def summary(rows: list[dict]) -> str:
             bad = [r for r in g if r["dice"] < BAD_DICE]
             flagged = [r for r in g if r["agreement"] is None or r["agreement"] < THRESHOLD]
             caught = sum(r["agreement"] is None or r["agreement"] < THRESHOLD for r in bad)
+            bad_patients = len({r["patient"] for r in bad})
             label = "reference" if method == "fused" else method
             lines.append(f"| {label} | {s} | {np.mean([r['anchor_dice'] for r in g]):.3f} | {np.mean([r['dice'] for r in g]):.3f} "
-                         f"| {len(bad)} | {len(flagged)} / {len(g)} ({100 * len(flagged) / len(g):.0f}%) | {interval(caught, len(bad))} |")
+                         f"| {len(bad)} | {len(flagged)} / {len(g)} ({100 * len(flagged) / len(g):.0f}%) | {interval(caught, len(bad), bad_patients)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -204,10 +239,15 @@ def main() -> None:
     for number, patient in enumerate(patients, 1):
         saved = cache / f"{patient}.csv"
         if saved.exists():
-            rows += read_rows(saved)
+            patient_rows = read_rows(saved)
+            if not any(row["method"] == "shape" for row in patient_rows):  # saved before the shape baseline existed
+                patient_rows += [row for view in camus.VIEWS for row in shape_rows(patient, view, args.root)]
+                write_rows(saved, patient_rows)
+            rows += patient_rows
             print(f"test: {number}/{len(patients)} patients (saved earlier)", flush=True)
             continue
-        patient_rows = [row for view in camus.VIEWS for row in score_loop(engine, patient, view, args.root)]
+        patient_rows = [row for view in camus.VIEWS
+                        for row in score_loop(engine, patient, view, args.root) + shape_rows(patient, view, args.root)]
         write_rows(saved, patient_rows)
         rows += patient_rows
         print(f"test: {number}/{len(patients)} patients, {time.perf_counter() - started:.0f} s", flush=True)
