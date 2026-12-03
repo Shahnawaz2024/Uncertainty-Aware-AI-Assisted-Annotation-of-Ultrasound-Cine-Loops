@@ -1164,8 +1164,11 @@ public partial class MainWindow : Window
                 Status(task.Status));
             if (taskLoops.Count > 0)
             {
-                var firstLoop = taskLoops[0];
-                card.Children.Add(Btn($"Open {firstLoop.Name}", () => OpenAnnotatorLoop(task, firstLoop), true));
+                // Open the first loop the annotator can still work on; a submitted or approved loop is only viewed.
+                var nextLoop = taskLoops.FirstOrDefault(loop => AnnotatorCanEdit(loop.Status));
+                var openLoop = nextLoop ?? taskLoops[0];
+                card.Children.Add(Btn(nextLoop is null ? $"View {openLoop.Name} (read-only)" : $"Open {openLoop.Name}",
+                    () => OpenAnnotatorLoop(task, openLoop), nextLoop is not null));
             }
             cards.Children.Add(Card(card));
         }
@@ -1242,6 +1245,16 @@ public partial class MainWindow : Window
             ("Quality check & submit", ShowQualityCheck),
             ("Sign out", SignOut)));
     }
+
+    // Not started and returned loops are opened (they become In progress); In progress is edited directly.
+    private static bool AnnotatorCanEdit(string status) => status is "NotStarted" or "InProgress" or "ReturnedForCorrection";
+
+    private static string ReadOnlyReason(string status) => status switch
+    {
+        "UnderReview" => "Read-only: this loop was submitted and is with the Expert Reviewer. You can edit it again if the reviewer returns it.",
+        "Approved" => "Read-only: this loop is approved and locked.",
+        _ => $"Read-only: a loop can be edited only while it is in progress (it is {status}).",
+    };
 
     private async void OpenAnnotatorLoop(TaskView task, LoopView loop)
     {
@@ -1389,7 +1402,14 @@ public partial class MainWindow : Window
             tool.Height = 36;
         }
         foreach (var tool in toolbar.Children.OfType<Button>().Take(3))
+        {
             tool.IsEnabled = canEdit;
+            if (!canEdit)
+            {
+                tool.ToolTip = ReadOnlyReason(_currentLoop.Status);
+                ToolTipService.SetShowOnDisabled(tool, true);
+            }
+        }
         AddTo(main, new Border { Child = toolbar, Background = _panel, BorderBrush = _border, BorderThickness = new Thickness(0, 0, 1, 0) }, 0);
         SetWorkspaceZoom(canvasHost, _workspaceZoom);
         var imageScroll = new ScrollViewer
@@ -1411,9 +1431,26 @@ public partial class MainWindow : Window
         AddTo(main, imageScroll, 1);
 
         var side = new StackPanel { Margin = new Thickness(20) };
+        if (!canEdit)
+        {
+            var notice = Txt(ReadOnlyReason(_currentLoop.Status), 12, true, _orange);
+            notice.TextWrapping = TextWrapping.Wrap;
+            side.Children.Add(new Border
+            {
+                Child = notice,
+                BorderBrush = _orange,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 14)
+            });
+        }
         side.Children.Add(Txt($"CURRENT FRAME · {_currentFrame:00}", 14, true, _muted));
         side.Children.Add(Txt(maskImage is null ? "Unsaved" : "Saved mask loaded", 11, false, maskImage is null ? _orange : _green));
         side.Children.Add(Txt("Changes are saved automatically when you change frames.", 11, false, _muted));
+        var penHint = Txt("Trace a closed outline to fill the area inside it. For the myocardium, trace the outer and then the inner edge.", 11, false, _muted);
+        penHint.TextWrapping = TextWrapping.Wrap;
+        side.Children.Add(penHint);
         var requiredAnchor = _currentFrame == 0 || _currentFrame == frameCount - 1;
         var addAnchor = Btn(requiredAnchor ? "Required anchor" : "Add as anchor", () => AddCurrentAsAnchor(), true, 38);
         addAnchor.IsEnabled = canEdit && !requiredAnchor && !_anchorFrames.Contains(_currentFrame);
@@ -1647,6 +1684,29 @@ public partial class MainWindow : Window
         }
     }
 
+    // A stroke whose end comes back near its start (within a quarter of its size, at least 20 px) is an outline.
+    private static bool IsClosedOutline(IReadOnlyList<Point> points)
+    {
+        if (points.Count < 8) return false;
+        var size = Math.Max(points.Max(p => p.X) - points.Min(p => p.X), points.Max(p => p.Y) - points.Min(p => p.Y));
+        if (size < 20) return false;
+        return (points[0] - points[^1]).Length <= Math.Max(20, size / 4);
+    }
+
+    // The backend's flag reasons, as people read them.
+    private static string FlagReasonText(string? reason) => reason switch
+    {
+        null or "" => "None",
+        "HighUncertainty" => "High uncertainty",
+        "LowAgreement" => "Low agreement",
+        "AgreementUnavailable" => "Agreement unavailable",
+        "UncertaintyUnavailable" => "Uncertainty unavailable",
+        "ScoreUnavailable" => "Score unavailable",
+        "EmptyMask" => "Empty mask",
+        "WeakStretch" => "Weak stretch (another frame between the same anchors is below the threshold)",
+        _ => reason,
+    };
+
     private static byte[] RenderMaskPng(InkCanvas ink, int frameWidth, int frameHeight)
     {
         if (ink.ActualWidth <= 24 || ink.ActualHeight <= 24)
@@ -1660,6 +1720,21 @@ public partial class MainWindow : Window
         {
             drawing.DrawRectangle(Brushes.Black, null, new Rect(0, 0, frameWidth, frameHeight));
             var transform = new Matrix(1 / scale, 0, 0, 1 / scale, -offsetX / scale, -offsetY / scale);
+            // A closed outline marks the area inside it, so its inside is filled. Even-odd filling over all outlines
+            // lets an outer and an inner outline make a ring (the myocardium). Open strokes stay as brush strokes.
+            var outlines = new StreamGeometry { FillRule = FillRule.EvenOdd };
+            using (var context = outlines.Open())
+            {
+                foreach (var stroke in ink.Strokes)
+                {
+                    var points = stroke.StylusPoints.Select(point => point.ToPoint()).ToList();
+                    if (!IsClosedOutline(points)) continue;
+                    context.BeginFigure(points[0], isFilled: true, isClosed: true);
+                    context.PolyLineTo(points.Skip(1).ToList(), isStroked: false, isSmoothJoin: false);
+                }
+            }
+            outlines.Transform = new MatrixTransform(transform);
+            drawing.DrawGeometry(Brushes.White, null, outlines);
             foreach (var stroke in ink.Strokes)
             {
                 var geometry = stroke.GetGeometry().Clone();
@@ -1811,7 +1886,7 @@ public partial class MainWindow : Window
             var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            AddTo(row, Stack(Txt($"frame {frame.Index:00}", 13, true), Txt(frame.Result?.FlagReason ?? "Flagged by backend", 11, false, _muted)), 0);
+            AddTo(row, Stack(Txt($"frame {frame.Index:00}", 13, true), Txt(frame.Result?.FlagReason is null ? "Flagged by backend" : FlagReasonText(frame.Result.FlagReason), 11, false, _muted)), 0);
             AddTo(row, Txt(frame.Result?.Score?.ToString("0.00") ?? "N/A", 12, true, _orange), 1);
             flagged.Children.Add(Card(row, 10));
         }
@@ -2132,7 +2207,9 @@ public partial class MainWindow : Window
         details.Children.Add(Txt($"Reliability score                 {FormatReviewMetric(selected.Score)}", 14, false, selected.IsFlagged ? _orange : _green));
         details.Children.Add(Txt($"Model uncertainty              {FormatReviewMetric(selected.Uncertainty)}", 14));
         details.Children.Add(Txt($"Forward-backward agreement   {FormatReviewMetric(selected.Agreement)}", 14));
-        details.Children.Add(Txt($"Flag reason                         {selected.FlagReason ?? "None"}", 13));
+        var reasonText = Txt($"Flag reason: {FlagReasonText(selected.FlagReason)}", 13);
+        reasonText.TextWrapping = TextWrapping.Wrap;
+        details.Children.Add(reasonText);
         details.Children.Add(new Border { Height = 18, Background = Brushes.Transparent });
         details.Children.Add(Txt("ANNOTATION", 12, true, _muted));
         details.Children.Add(Txt($"Origin                                  {selected.Origin}", 13));
