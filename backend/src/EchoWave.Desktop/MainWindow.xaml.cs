@@ -62,6 +62,7 @@ public partial class MainWindow : Window
     private JobView? _liveRepropagation;
     private TextBlock? _liveRepropagationStatus;
     private ProgressBar? _liveRepropagationProgress;
+    private FrameProgress? _liveRepropagationFrames;
 
     public MainWindow()
     {
@@ -1796,15 +1797,18 @@ public partial class MainWindow : Window
         try
         {
             var job = await _api.StartPropagationAsync(_currentLoop.Id);
-            var wait = Page($"{_currentLoop.Name} - propagation", "The AI service is processing the intervals between the saved anchors.");
-            wait.Children.Add(Card(Stack(Txt("Propagation in progress", 20, true), Txt("This screen updates when the backend job finishes.", 13, false, _muted))));
+            var wait = Page($"{_currentLoop.Name} - propagation", "The AI fills in the frames between your anchors. Each frame turns green as soon as it is done.");
+            var frames = new FrameProgress(this, _currentLoop.FrameCount, _currentLoop.Anchors, null, onDark: false);
+            wait.Children.Add(Card(frames.View));
             SetContent(Shell(_currentUser?.DisplayName ?? "Annotator", "Annotator", wait,
                 ("My tasks", ShowAnnotatorTasks), ("Open annotation workspace", ShowWorkspace), ("Quality check & submit", ShowQualityCheck), ("Sign out", ShowSignIn)));
+            frames.Update(job);
 
             while (job.Status is "Queued" or "Running")
             {
                 await Task.Delay(600);
                 job = await _api.GetPropagationJobAsync(job.Id);
+                frames.Update(job);
             }
 
             if (job.Status != "Succeeded")
@@ -2189,8 +2193,11 @@ public partial class MainWindow : Window
         {
             _liveRepropagationStatus = Txt("", 12, color: Brushes.White);
             _liveRepropagationProgress = new ProgressBar { Height = 6, Margin = new Thickness(0, 12, 0, 9), Foreground = _green };
+            var range = activeJob.Intervals.FirstOrDefault();
+            _liveRepropagationFrames = new FrameProgress(this, _currentLoop.FrameCount, range is null ? [] : [range.Start, range.End],
+                range is null ? null : (range.Start, range.End), onDark: true);
             var panel = Stack(
-                Txt("Re-propagating interval", 16, true, Brushes.White), _liveRepropagationProgress, _liveRepropagationStatus,
+                Txt("Re-propagating interval", 16, true, Brushes.White), _liveRepropagationProgress, _liveRepropagationStatus, _liveRepropagationFrames.View,
                 Txt("Trusted masks remain in place. Regenerated masks are scored before the queue refreshes.", 12, color: ColorBrush("#CBD5E1")));
             canvas.Children.Add(new Border
             {
@@ -2346,9 +2353,10 @@ public partial class MainWindow : Window
         var interval = job.Intervals.FirstOrDefault();
         var range = interval is null ? "" : $"Frames {interval.Start:00}–{interval.End:00} · ";
         _liveRepropagationStatus.Text = $"{range}{(job.CancelRequested ? "Cancel requested" : job.Status)} · {job.IntervalsDone}/{job.IntervalsTotal} intervals";
-        _liveRepropagationProgress.Maximum = Math.Max(1, job.IntervalsTotal);
-        _liveRepropagationProgress.Value = job.IntervalsDone;
-        _liveRepropagationProgress.IsIndeterminate = job.Status == "Running" && job.IntervalsDone == 0;
+        _liveRepropagationProgress.Maximum = Math.Max(1, job.FramesTotal);
+        _liveRepropagationProgress.Value = job.FramesDone;
+        _liveRepropagationProgress.IsIndeterminate = job.Status == "Running" && job.FramesDone == 0;
+        _liveRepropagationFrames?.Update(job);
     }
 
     private async Task MoveToNextUnreviewedFlagLive()
@@ -2768,6 +2776,129 @@ public partial class MainWindow : Window
     }
 
     // ---------- Helpers ----------
+
+    /// <summary>
+    /// A propagation job frame by frame: anchors, frames done, the frame being worked on and frames still waiting, with a
+    /// count and an estimate of the time left. The model finishes the frames of an interval in frame order, so an
+    /// interval's FramesDone are its first inner frames.
+    /// </summary>
+    private sealed class FrameProgress
+    {
+        private readonly MainWindow _owner;
+        private readonly IReadOnlySet<int> _trusted;
+        private readonly int _first, _last;
+        private readonly Dictionary<int, (Border Cell, TextBlock Label)> _cells = [];
+        private readonly TextBlock _headline, _detail;
+        private readonly ProgressBar _bar;
+        private readonly bool _onDark;
+        private DateTimeOffset? _firstDoneAt;
+        private int _firstDoneCount;
+
+        public FrameProgress(MainWindow owner, int frameCount, IEnumerable<int> trusted, (int Start, int End)? range, bool onDark)
+        {
+            _owner = owner;
+            _onDark = onDark;
+            _trusted = trusted.ToHashSet();
+            (_first, _last) = range ?? (0, frameCount - 1);
+            var count = _last - _first + 1;
+            var width = Math.Clamp((onDark ? 320.0 : 980.0) / count - 4, 12, 40);
+            var strip = new WrapPanel { Margin = new Thickness(0, 10, 0, 6) };
+            for (var frame = _first; frame <= _last; frame++)
+            {
+                var label = new TextBlock
+                {
+                    Text = width >= 24 ? frame.ToString("00") : "", FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var cell = new Border { Width = width, Height = onDark ? 26 : 34, Margin = new Thickness(0, 0, 4, 4), CornerRadius = new CornerRadius(3), Child = label, BorderThickness = new Thickness(1) };
+                _cells[frame] = (cell, label);
+                strip.Children.Add(cell);
+            }
+
+            var text = onDark ? Brushes.White : owner._text;
+            var muted = onDark ? owner.ColorBrush("#CBD5E1") : owner._muted;
+            _headline = owner.Txt("Starting…", onDark ? 13 : 20, true, text);
+            _detail = owner.Txt("", 12, false, muted);
+            _bar = new ProgressBar { Height = 6, Margin = new Thickness(0, 10, 0, 0), Foreground = owner._green, Visibility = onDark ? Visibility.Collapsed : Visibility.Visible };
+            var legend = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+            foreach (var (name, state) in new[] { ("Anchor", "anchor"), ("Done", "done"), ("Working on it", "working"), ("Waiting", "waiting") })
+            {
+                var swatch = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 6, 0), BorderThickness = new Thickness(1) };
+                Paint(swatch, null, state);
+                legend.Children.Add(swatch);
+                var label = owner.Txt(name, 11, false, muted);
+                label.Margin = new Thickness(0, 0, 16, 0);
+                legend.Children.Add(label);
+            }
+
+            View = onDark ? owner.Stack(strip, legend) : owner.Stack(_headline, _detail, _bar, strip, legend);
+        }
+
+        public UIElement View { get; }
+
+        public void Update(JobView job)
+        {
+            var current = job.Intervals.FirstOrDefault(i => i.Status == "Pending");
+            foreach (var (frame, (cell, label)) in _cells)
+            {
+                var interval = job.Intervals.FirstOrDefault(i => frame > i.Start && frame < i.End);
+                var state = _trusted.Contains(frame) || interval is null ? "anchor"
+                    : interval.Status == "Succeeded" || frame - interval.Start <= interval.FramesDone ? "done"
+                    : interval.Status == "Failed" ? "failed"
+                    : job.Status == "Running" && interval == current && frame - interval.Start == interval.FramesDone + 1 ? "working"
+                    : "waiting";
+                Paint(cell, label, state);
+            }
+
+            var done = job.FramesDone;
+            var total = Math.Max(job.FramesTotal, 1);
+            _bar.Maximum = total;
+            _bar.Value = done;
+            _bar.IsIndeterminate = job.Status == "Running" && done == 0;
+            if (done > 0 && _firstDoneAt is null)
+            {
+                (_firstDoneAt, _firstDoneCount) = (DateTimeOffset.UtcNow, done);
+            }
+
+            _headline.Text = job.Status switch
+            {
+                "Queued" => "Waiting for the AI service",
+                "Running" when done == 0 => "Tracking the anchors through the video",
+                "Running" => $"{done} of {job.FramesTotal} frames done",
+                "Succeeded" => $"All {job.FramesTotal} frames done",
+                _ => $"Propagation {job.Status.ToLowerInvariant()}",
+            };
+            var left = "";
+            if (job.Status == "Running" && _firstDoneAt is { } since && done > _firstDoneCount)
+            {
+                var perFrame = (DateTimeOffset.UtcNow - since).TotalSeconds / (done - _firstDoneCount);
+                left = $" · about {Math.Max(1, Math.Round(perFrame * (job.FramesTotal - done)))} s left";
+            }
+
+            _detail.Text = $"Stretch {Math.Min(job.IntervalsDone + 1, job.IntervalsTotal)} of {job.IntervalsTotal} between anchors{left}";
+        }
+
+        private void Paint(Border cell, TextBlock? label, string state)
+        {
+            var (fill, edge, ink) = state switch
+            {
+                "anchor" => ("#17181C", "#17181C", "#FFFFFF"),
+                "done" => ("#15803D", "#15803D", "#FFFFFF"),
+                "working" => ("#2457D6", "#2457D6", "#FFFFFF"),
+                "failed" => ("#B91C1C", "#B91C1C", "#FFFFFF"),
+                _ => _onDark ? ("#3A3F4B", "#515865", "#CBD5E1") : ("#F3F4F6", "#D7DAE0", "#6B7280"),
+            };
+            if (_onDark && state == "anchor")
+                (fill, edge) = ("#000000", "#9CA3AF");
+            cell.Background = _owner.ColorBrush(fill);
+            cell.BorderBrush = _owner.ColorBrush(edge);
+            if (label is not null)
+            {
+                label.Foreground = _owner.ColorBrush(ink);
+                label.FontWeight = state == "working" ? FontWeights.SemiBold : FontWeights.Normal;
+            }
+        }
+    }
 
     private static void ShowApiError(Exception error)
     {

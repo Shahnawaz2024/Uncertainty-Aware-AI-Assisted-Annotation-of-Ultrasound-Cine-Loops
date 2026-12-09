@@ -52,7 +52,8 @@ public sealed record MaskView(int RevisionNo, string Origin, bool IsOutOfDate);
 public sealed record ScoreView(Guid JobId, double? Uncertainty, double? Agreement, double? Score, bool IsFlagged, string? FlagReason);
 public sealed record FrameView(int Index, bool IsAnchor, MaskView? Mask, ScoreView? Result);
 public sealed record SavedMask(int FrameIndex, int RevisionNo);
-public sealed record IntervalView(int Start, int End, string Status, string? Error);
+/// <summary>An interval of a job; FramesDone counts its inner frames the model has finished, in frame order.</summary>
+public sealed record IntervalView(int Start, int End, string Status, string? Error, int FramesDone = 0, int FramesTotal = 0);
 public sealed record JobView(
     Guid Id,
     Guid LoopId,
@@ -64,7 +65,9 @@ public sealed record JobView(
     IReadOnlyList<IntervalView> Intervals,
     DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt,
-    DateTimeOffset? FinishedAt);
+    DateTimeOffset? FinishedAt,
+    int FramesDone = 0,
+    int FramesTotal = 0);
 public sealed record VersionView(int Number, string Kind, int? BasedOn, PersonView CreatedBy, DateTimeOffset CreatedAt, int FrameCount);
 public sealed record PersonView(Guid Id, string DisplayName);
 public sealed record ReviewCheck(string Check, string Status, string Message, IReadOnlyList<int> Frames);

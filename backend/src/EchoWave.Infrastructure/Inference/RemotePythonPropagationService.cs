@@ -64,13 +64,27 @@ public sealed class RemotePythonPropagationService(
         }
 
         var watch = Stopwatch.StartNew();
-        using var message = Request(HttpMethod.Post, "v1/propagate", request.RequestId.ToString("N"), content);
-        using var response = await SendAsync(message, timeout: null, ct);
-        var body = await ReadAsync<PropagateReply>(response, ct, "propagate");
+        var requestId = request.RequestId.ToString("N");
+        using var message = Request(HttpMethod.Post, "v1/propagate", requestId, content);
+        using var stopWatching = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var watching = progress is null ? Task.CompletedTask : WatchProgressAsync(requestId, progress, stopWatching.Token);
+        PropagateReply body;
+        try
+        {
+            using var response = await SendAsync(message, timeout: null, ct);
+            body = await ReadAsync<PropagateReply>(response, ct, "propagate");
+        }
+        finally
+        {
+            await stopWatching.CancelAsync();
+            await watching;
+        }
+
         logger.LogInformation(
             "Propagated frames {Start}-{End} with {Model} {Version} on {Device} in {Seconds:F2} s (request {RequestId})",
             request.Start, request.End, body.ModelId, body.ModelVersion, body.Device, watch.Elapsed.TotalSeconds, request.RequestId.ToString("N"));
-        progress?.Report(new PropagationProgress(body.Frames.Count, body.Frames.Count));
+        var segmented = body.Frames.Count(frame => !frame.Trusted);
+        progress?.Report(new PropagationProgress(segmented, segmented));
         return new PropagationResult(
             body.ModelId,
             body.ModelVersion,
@@ -142,6 +156,46 @@ public sealed class RemotePythonPropagationService(
             body.Size,
             watch.Elapsed);
     }
+
+    /// <summary>
+    /// Asks GET /v1/progress every half second while the propagate request runs and reports each change. Progress only
+    /// informs the user, so a failed poll is skipped and never fails the propagation.
+    /// </summary>
+    private async Task WatchProgressAsync(string requestId, IProgress<PropagationProgress> progress, CancellationToken ct)
+    {
+        var reported = -1;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(ProgressInterval, ct);
+                using var message = Request(HttpMethod.Get, $"v1/progress/{requestId}", requestId, null);
+                using var response = await SendAsync(message, TimeSpan.FromSeconds(options.Value.HealthTimeoutSeconds), ct);
+                if (!response.IsSuccessStatusCode)
+                {
+                    continue; // not registered yet (the frames are still being uploaded)
+                }
+
+                var body = await response.Content.ReadFromJsonAsync<ProgressReply>(Json, ct);
+                if (body is not null && body.FramesDone.Count != reported)
+                {
+                    reported = body.FramesDone.Count;
+                    progress.Report(new PropagationProgress(reported, body.FramesTotal));
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception error) when (error is DomainException or HttpRequestException or JsonException)
+            {
+                logger.LogDebug("Progress of request {RequestId} not available: {Reason}", requestId, error.Message);
+            }
+        }
+    }
+
+    /// <summary>How often progress is asked for while an interval runs.</summary>
+    public static TimeSpan ProgressInterval { get; set; } = TimeSpan.FromMilliseconds(500);
 
     private static ByteArrayContent Png(byte[] data)
     {
@@ -217,4 +271,6 @@ public sealed class RemotePythonPropagationService(
     private sealed record FrameChangeReply(int Index, double Motion, double Appearance, double Score);
 
     private sealed record ErrorReply(string Code, string Message);
+
+    private sealed record ProgressReply(string State, int FramesTotal, List<int> FramesDone);
 }
