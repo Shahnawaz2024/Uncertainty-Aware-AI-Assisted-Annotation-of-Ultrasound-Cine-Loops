@@ -226,3 +226,35 @@ both views; 13 to 23 frames).
   score (decision 31) does not change the proposal on CAMUS.
 - **Where it may matter:** full cycles, uneven loops or non-CAMUS data could show a difference. The results are in
   `outputs/anchor_check/` (private: CAMUS data).
+
+## Finding: where the anchors go (2026-12-09)
+
+The mentor asked for anchors chosen by the AI anywhere in the loop, not always the first and last frames, and for
+results that do not rest on loops and anchors we picked. `services/inference/scripts/anchor_placement_eval.py` placed
+2, 3 or 4 anchors on every validation and test loop (200 loops, three structures) with seven rules: `ends` (first and
+last, evenly between), `proposal` (the app's suggestion), `random` (5 draws per loop), `even` (the middles of k equal
+parts), `change` (equal shares of image change), `uncertain` (frames where the U-Net is least sure) and `adaptive`
+(add the frame with the lowest R). Propagation is the service's; frames outside the outer anchors are tracked from
+one side only and have no A. Anchors take the CAMUS mask of their frame. Results in `outputs/anchor_placement/`
+(private). The selection rule was written before any result: per k, the lowest effort (anchors + flagged frames per
+loop and structure) that misses no more bad frames (Dice < 0.80) than `ends`, chosen on validation.
+
+- **Accuracy does not depend on our anchors.** Random anchors keep the mean Dice at 0.955 / 0.961 / 0.965 (k = 2 / 3 /
+  4, test), against 0.944 / 0.958 / 0.967 for `ends`.
+- **With today's scoring, `ends` wins at every k (the pre-set rule).** One-sided frames are scored R = 1 − U, which
+  flags almost all of them (decision 33's finding): on test, `even` costs 7.6 / 6.7 / 6.7 per loop against 3.7 / 3.3 /
+  4.1 for `ends`, and random anchors 9.2 / 8.2 / 7.9 with 65 / 35 / 5 bad frames unflagged.
+- **Scoring one-sided frames by the Dice of their track and the U-Net mask changes this** (exploratory, chosen after
+  seeing validation; test unseen until then). `even` then costs 2.5 / 3.3 / 4.1 per loop on test (`ends` 3.7 / 3.3 /
+  4.1) with a higher mean Dice, 0.964 / 0.969 / 0.974 (`ends` 0.944 / 0.958 / 0.967), and misses no bad frame at any k on
+  either split. Random anchors improve too (missed 22 / 8 / 2) but stay the weakest.
+- **Against the expert masks.** CAMUS's first and last half-sequence masks equal the expert ED and ES files up to
+  resampling (Dice 0.996 / 0.996 / 0.999 for LV cavity / myocardium / left atrium, minimum 0.988, at most 0.3% of the
+  pixels). With `even`, the AI fills in ED and ES; on test they score 0.960 / 0.937 / 0.942 for k = 2 (0.976 / 0.964 /
+  0.963 for k = 4), none below 0.80, above the U-Net alone on those frames (0.939 / 0.886 / 0.891) and one-way tracking
+  over the whole half cycle (0.917 / 0.856 / 0.859).
+- **Worse than simple rules:** `uncertain` (higher effort, missed bad frames) and `adaptive` (lower Dice).
+- **Caveat:** anchors other than ED and ES take the in-between masks of undocumented origin (finding "The in-between
+  reference masks"), and so does the Dice of the inner frames; the ED/ES check above is the only expert-based part.
+- **Consequence for the app (not built yet):** dropping the first/last rule only pays together with a score for
+  one-sided frames; evenly spaced anchors are the candidate rule. Recorded as a finding, not a decision.
