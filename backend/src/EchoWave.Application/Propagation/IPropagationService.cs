@@ -8,7 +8,10 @@ namespace EchoWave.Application.Propagation;
 /// </summary>
 public interface IPropagationService
 {
-    /// <summary>Propagates one interval. Trusted masks come back unchanged and are never overwritten.</summary>
+    /// <summary>
+    /// Propagates one interval. Trusted masks come back unchanged and are never overwritten. While the model works,
+    /// <paramref name="progress"/> (if given) hears how many frames are done; it is called from another thread.
+    /// </summary>
     Task<PropagationResult> PropagateAsync(PropagationRequest request, IProgress<PropagationProgress>? progress, CancellationToken ct);
 
     /// <summary>Model, version, device and readiness, from GET /v1/health. Run propagation stays disabled until ready.</summary>
@@ -47,6 +50,7 @@ public sealed record PropagationResult(
 /// <summary>A frame's mask (8-bit PNG, 0/255) with its uncertainty U and agreement A; either is null when unavailable.</summary>
 public sealed record PropagatedFrame(int FrameIndex, bool Trusted, byte[] MaskPng, long Area, double? Uncertainty, double? Agreement);
 
+/// <summary>The frames of one interval the model has finished so far (in frame order) and how many it will do.</summary>
 public sealed record PropagationProgress(int FramesDone, int FramesTotal);
 
 /// <summary>GET /v1/health: model, version, device, ready, and whether a request is running.</summary>

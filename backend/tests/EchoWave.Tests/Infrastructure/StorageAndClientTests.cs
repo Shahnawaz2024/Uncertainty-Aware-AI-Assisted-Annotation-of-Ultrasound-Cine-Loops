@@ -138,6 +138,75 @@ public class RemotePythonPropagationServiceTests
     }
 
     [Fact]
+    public async Task Progress_is_read_while_the_propagate_request_runs()
+    {
+        using var temp = new TempStore();
+        var frames = new List<FrameFile>();
+        for (var index = 0; index <= 4; index++)
+        {
+            var stored = await temp.Store.WriteAsync($"loops/p/frames/{index:D6}.png", Images.Frame(8, 6, index), CancellationToken.None);
+            frames.Add(new FrameFile(index, stored.Path));
+        }
+
+        var first = await temp.Store.WriteAsync("loops/p/masks/0/r0001.png", Images.Mask(8, 6), CancellationToken.None);
+        var last = await temp.Store.WriteAsync("loops/p/masks/4/r0001.png", Images.Mask(8, 6), CancellationToken.None);
+        var polls = 0;
+        var answered = new SemaphoreSlim(0);
+        var handler = new ConcurrentStub(async request =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                Assert.Equal(Key, request.Headers.GetValues("X-Service-Key").Single());
+                var poll = Interlocked.Increment(ref polls);
+                answered.Release();
+                return Json(HttpStatusCode.OK, new { request_id = "x", state = "running", start = 0, end = 4, frames_total = 3, frames_done = poll == 1 ? new[] { 1 } : new[] { 1, 2 } });
+            }
+
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.True(await answered.WaitAsync(TimeSpan.FromSeconds(10))); // the propagate reply waits for two progress polls
+            }
+
+            var inner = Enumerable.Range(0, 5).Select(i => new
+            {
+                index = i, trusted = i is 0 or 4, mask_png = "AAE=", area = 1, uncertainty = (double?)null, agreement = (double?)null,
+            });
+            return Json(HttpStatusCode.OK, new { request_id = "x", model_id = "camus-unet", model_version = "v", device = "cpu", method = "independent", frames = inner });
+        });
+        var reports = new List<PropagationProgress>();
+        var progress = new SynchronousProgress(report => { lock (reports) { reports.Add(report); } });
+        var request = new PropagationRequest(
+            Guid.NewGuid(), Guid.NewGuid(), 0, 4, frames, [new TrustedMask(0, first.Path), new TrustedMask(4, last.Path)], "camus-unet", TargetStructure.LVCavity);
+        var client = new RemotePythonPropagationService(
+            new HttpClient(handler), temp.Store,
+            Options.Create(new InferenceServiceOptions { BaseUrl = "http://inference.test", ServiceKey = Key, TimeoutSeconds = 30 }),
+            NullLogger<RemotePythonPropagationService>.Instance);
+
+        await client.PropagateAsync(request, progress, CancellationToken.None);
+
+        Assert.Contains($"http://inference.test/v1/progress/{request.RequestId:N}", handler.Uris);
+        Assert.Equal(new[] { new PropagationProgress(1, 3), new PropagationProgress(2, 3), new PropagationProgress(3, 3) }, reports);
+    }
+
+    /// <summary>IProgress that reports on the calling thread (Progress&lt;T&gt; posts to the thread pool).</summary>
+    private sealed class SynchronousProgress(Action<PropagationProgress> report) : IProgress<PropagationProgress>
+    {
+        public void Report(PropagationProgress value) => report(value);
+    }
+
+    /// <summary>Answers requests that arrive at the same time; the propagate call is open while progress is polled.</summary>
+    private sealed class ConcurrentStub(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        public System.Collections.Concurrent.ConcurrentBag<string> Uris { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Uris.Add(request.RequestUri!.ToString());
+            return respond(request);
+        }
+    }
+
+    [Fact]
     public async Task An_unreachable_service_is_E07()
     {
         using var temp = new TempStore();

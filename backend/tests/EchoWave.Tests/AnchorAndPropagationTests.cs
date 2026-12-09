@@ -155,6 +155,9 @@ public class PropagationTests
 
         job.Finish(Now);
         Assert.Equal((JobStatus.Succeeded, 2), (job.Status, job.IntervalsDone));
+        Assert.True(job.FramesTotal > 0);
+        Assert.Equal(job.FramesTotal, job.FramesDone); // every inner frame counts as done
+        Assert.All(job.Intervals, interval => Assert.Equal(interval.End - interval.Start - 1, interval.FramesDone));
     }
 
     [Fact]

@@ -127,6 +127,38 @@ public class PropagationJobRunnerTests
     }
 
     [DbFact]
+    public async Task The_frames_done_are_saved_while_an_interval_runs()
+    {
+        using var temp = new TempStore();
+        var model = new FakePropagationService(SeededLoop.Width, SeededLoop.Height) { Hold = new TaskCompletionSource(), ReportBeforeHold = 2 };
+        Guid jobId;
+        await using var db = TestDatabase.NewContext();
+        var seeded = await SeededLoop.CreateAsync(db, temp.Store);
+        jobId = seeded.QueueJob(db).Id;
+        await db.SaveChangesAsync();
+        var running = Runner(db, model, temp).RunNextJobAsync(CancellationToken.None);
+
+        async Task<int[]> FramesDoneAsync()
+        {
+            await using var reader = TestDatabase.NewContext();
+            return await reader.PropagationIntervals.Where(i => i.JobId == jobId).OrderBy(i => i.Start).Select(i => i.FramesDone).ToArrayAsync();
+        }
+
+        var seen = Array.Empty<int>();
+        for (var attempt = 0; attempt < 100 && !seen.SequenceEqual([2, 0]); attempt++)
+        {
+            await Task.Delay(50);
+            seen = await FramesDoneAsync();
+        }
+
+        Assert.Equal(new[] { 2, 0 }, seen); // the first interval is running, with 2 of its 4 frames done
+        Assert.False(running.IsCompleted);
+        model.Hold.SetResult();
+        Assert.True(await running);
+        Assert.Equal(new[] { 4, 3 }, await FramesDoneAsync()); // frames 1-4 and 6-8: all done
+    }
+
+    [DbFact]
     public async Task AP04_a_failed_interval_keeps_its_earlier_masks_and_the_job_fails()
     {
         using var temp = new TempStore();

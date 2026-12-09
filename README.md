@@ -111,6 +111,7 @@ python -m pytest                                                # all tests; CAM
 | `GET /v1/health` | | `model_id`, `model_version` (SHA-256 prefix of the model file), `device`, `ready`, `busy` |
 | `POST /v1/propagate` | multipart: `params` (JSON: `start`, `end`, `target_structure`, `model_id`, `trusted_indices`), `frames` (PNG, frames `start`…`end` in order), `masks` (0/255 PNG, in the order of `trusted_indices`) | per frame: `index`, `trusted`, `mask_png` (base64), `area`, `uncertainty` (U), `agreement` (A; null with the per-frame U-Net) |
 | `POST /v1/decode` | multipart: `file` (`.nii` / `.nii.gz`, or a video `.mp4` / `.mpg` / `.mpeg` / `.avi`; 2 to 300 frames) | `frame_count`, `width`, `height`, `frame_rate` (fps a video states; null for NIfTI), `frames[]` (base64 8-bit PNG) |
+| `GET /v1/progress/{request_id}` | | the propagate request's `state` (`queued`, `running`, `finished`, `failed`), `start`, `end`, `frames_total` (untrusted frames) and `frames_done` (indices, in the order they finished); 404 for an unknown id (the latest 32 are kept) |
 | `POST /v1/change-scores` | multipart: `frames` (every frame of the loop in order, 8-bit PNG, 2 to 300) | per frame: `index`, `motion` (mean Farneback flow, px at 128 x 128), `appearance` (1 − SSIM), `score` (equal-weight mean of the two as shares of the loop; adds up to 1); `size`, `weights` |
 
 - Every request needs the `X-Service-Key` header. `X-Request-Id` is logged with model, device and time, and echoed back.
@@ -246,7 +247,7 @@ The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_A
 | `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set (the first and last frames always) |
 | `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator, Reviewer | Save a mask (PNG body) as a new revision; the reviewer's save under review is a correction |
 | `POST /cine-loops/{id}/propagation-jobs` | Annotator | Run propagation: 202 with the job |
-| `GET`, `DELETE /propagation-jobs/{id}` | assigned | Job status; cancel |
+| `GET`, `DELETE /propagation-jobs/{id}` | assigned | Job status with `framesDone` / `framesTotal` for the job and each interval (updated while an interval runs); cancel |
 | `GET /cine-loops/{id}/frames` | assigned | Each frame's anchor mark, current mask, U, A, R, flag and reason |
 | `GET /cine-loops/{id}/frames/{n}/image`, `.../mask` | assigned | Frame and mask PNGs (the mask of the current set: working, under review, or approved) |
 | `GET /propagation-service/status` | anyone | Model, version, device and readiness |

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 import pytest
 from fastapi.testclient import TestClient
 
@@ -230,3 +231,52 @@ def test_decode_rejects_files_it_cannot_use(client: TestClient, content: bytes, 
     assert body["code"] == "invalid_request"
     assert "loop_07.nii.gz" in body["message"] and expected in body["message"]
     assert "upload.nii" not in response.text  # the service's temporary file is never named
+
+
+# --- progress -------------------------------------------------------------------------------
+
+
+def test_progress_lists_the_finished_frames_of_a_request(client: TestClient) -> None:
+    data, files = propagate_request(0, 4, trusted=[0, 2, 4])
+    assert client.post("/v1/propagate", data=data, files=files, headers={"X-Request-Id": "job-1-interval-1"}).status_code == 200
+    assert client.get("/v1/progress/job-1-interval-1").json() == {
+        "request_id": "job-1-interval-1", "state": "finished", "start": 0, "end": 4, "frames_total": 2, "frames_done": [1, 3],
+    }
+
+
+def test_progress_of_an_unknown_request_is_404(client: TestClient) -> None:
+    response = client.get("/v1/progress/never-sent")
+    assert response.status_code == 404
+    assert response.json()["code"] == "not_found"
+
+
+class GatedEngine(FakeEngine):
+    """Segments one frame, then waits for the test before each further frame."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.go = threading.Semaphore(0)
+
+    def segment(self, image: NDArray[np.uint8], label: int) -> Segmentation:
+        if self.labels:
+            assert self.go.acquire(timeout=10)
+        return super().segment(image, label)
+
+
+def test_progress_is_readable_while_a_request_runs(tmp_path: Path) -> None:
+    engine = GatedEngine()
+    settings = Settings(service_key=KEY, model_path=tmp_path / "unused.pt", temporal_propagation=False)
+    with TestClient(create_app(settings, engine_factory=lambda _: engine), headers=HEADERS) as client:
+        data, files = propagate_request(0, 4)
+        sender = threading.Thread(target=lambda: client.post("/v1/propagate", data=data, files=files, headers={"X-Request-Id": "running-1"}))
+        sender.start()
+        seen = None
+        for _ in range(200):
+            seen = client.get("/v1/progress/running-1").json()
+            if seen.get("frames_done") == [1]:
+                break
+            time.sleep(0.02)
+        assert seen is not None and seen["state"] == "running" and seen["frames_done"] == [1] and seen["frames_total"] == 3
+        engine.go.release(2)
+        sender.join(timeout=10)
+        assert client.get("/v1/progress/running-1").json()["frames_done"] == [1, 2, 3]

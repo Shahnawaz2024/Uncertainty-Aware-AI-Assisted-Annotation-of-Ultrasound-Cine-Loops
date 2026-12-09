@@ -176,6 +176,9 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
     /// <summary>When set, each request waits for it, which keeps a job running.</summary>
     public TaskCompletionSource? Hold { get; set; }
 
+    /// <summary>Frames reported as done before waiting for <see cref="Hold"/>, as the real service does while it works.</summary>
+    public int ReportBeforeHold { get; set; }
+
     public async Task<PropagationResult> PropagateAsync(PropagationRequest request, IProgress<PropagationProgress>? progress, CancellationToken ct)
     {
         lock (Requests)
@@ -189,6 +192,7 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
 
         if (Hold is { } hold)
         {
+            progress?.Report(new PropagationProgress(ReportBeforeHold, request.End - request.Start - 1));
             await hold.Task.WaitAsync(ct);
         }
 
@@ -233,6 +237,7 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
         FailOnCall = 0;
         Ready = true;
         Hold = null;
+        ReportBeforeHold = 0;
         ChangeScores = null;
     }
 }

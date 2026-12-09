@@ -4,6 +4,7 @@ GET /v1/health      model, version, device, ready
 POST /v1/propagate  an interval's frames and trusted masks in; a mask, U and A per frame out
 POST /v1/decode     a NIfTI or video (MP4, MPEG, AVI) cine loop in; its frames as PNG and its frame rate out
 POST /v1/change-scores  a loop's frames in; each frame's motion, appearance change and change score out (brief M7)
+GET /v1/progress/{request_id}  which frames of a propagate request are done so far (queued, running or finished)
 
 Every request needs the X-Service-Key header. X-Request-Id is logged and echoed back. Propagate, decode and
 change-scores run one at a time; requests that arrive meanwhile wait their turn.
@@ -13,8 +14,10 @@ import asyncio
 import base64
 import hmac
 import logging
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -79,6 +82,51 @@ class PropagateResponse(BaseModel):
     end: int
     seconds: float
     frames: list[FrameResult]
+
+
+class Progress(BaseModel):
+    """GET /v1/progress/{request_id}: the frames of a propagate request finished so far, in the order they finished."""
+
+    request_id: str
+    state: Literal["queued", "running", "finished", "failed"]
+    start: int
+    end: int
+    frames_total: int  # the untrusted frames the request segments
+    frames_done: list[int]
+
+
+class ProgressBoard:
+    """The progress of the latest propagate requests, written by the worker thread and read by GET /v1/progress."""
+
+    KEEP = 32
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, Progress] = OrderedDict()
+
+    def open(self, request_id: str, start: int, end: int, total: int) -> None:
+        with self._lock:
+            self._entries[request_id] = Progress(request_id=request_id, state="queued", start=start, end=end,
+                                                 frames_total=total, frames_done=[])
+            self._entries.move_to_end(request_id)
+            while len(self._entries) > self.KEEP:
+                self._entries.popitem(last=False)
+
+    def update(self, request_id: str, state: str | None = None, frame: int | None = None) -> None:
+        with self._lock:
+            entry = self._entries.get(request_id)
+            if entry is None:
+                return
+            changes: dict = {}
+            if state is not None:
+                changes["state"] = state
+            if frame is not None:
+                changes["frames_done"] = [*entry.frames_done, frame]
+            self._entries[request_id] = entry.model_copy(update=changes)
+
+    def get(self, request_id: str) -> Progress | None:
+        with self._lock:
+            return self._entries.get(request_id)
 
 
 class Health(BaseModel):
@@ -191,9 +239,10 @@ def decode_interval(
 
 def segment_interval(
     engine: Engine, params: PropagateParams, images: list[NDArray[np.uint8]], trusted: TrustedMasks,
-    temporal: bool = False,
+    temporal: bool = False, on_frame: Callable[[int], None] | None = None,
 ) -> list[FrameResult]:
-    """Trusted frames come back unchanged; every other frame is segmented and scored."""
+    """Trusted frames come back unchanged; every other frame is segmented and scored, in frame order, and reported to
+    `on_frame` as soon as it is done."""
     label = STRUCTURE_LABELS[params.target_structure]
     tracks = bidirectional_masks(images, {index - params.start: mask for index, (_, mask) in trusted.items()}) if temporal else {}
     results = []
@@ -217,6 +266,8 @@ def segment_interval(
                 uncertainty = contour_uncertainty(segmentation.entropy, mask, UNET_CLASSES)
         results.append(FrameResult(index=index, trusted=False, mask_png=b64(mask_png(mask)),
                                    area=int(np.count_nonzero(mask)), uncertainty=uncertainty, agreement=agreement))
+        if on_frame is not None:
+            on_frame(index)
     return results
 
 
@@ -229,6 +280,7 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
         engine = await run_in_threadpool(engine_factory, settings)
         app.state.engine = engine
         app.state.lock = asyncio.Lock()
+        app.state.progress = ProgressBoard()
         log.info(
             "model ready: model=%s version=%s device=%s load_seconds=%.2f",
             engine.model_id, engine.model_version, engine.device, time.perf_counter() - started,
@@ -295,9 +347,19 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
         frame_data = [await upload.read() for upload in frames]
         mask_data = [await upload.read() for upload in masks]
         images, trusted = await run_in_threadpool(decode_interval, parsed, frame_data, mask_data)
+        board: ProgressBoard = request.app.state.progress
+        request_id = request.state.request_id
+        board.open(request_id, parsed.start, parsed.end, len(images) - len(trusted))
         async with request.app.state.lock:
+            board.update(request_id, state="running")
             started = time.perf_counter()
-            results = await run_in_threadpool(segment_interval, engine, parsed, images, trusted, settings.temporal_propagation)
+            try:
+                results = await run_in_threadpool(segment_interval, engine, parsed, images, trusted, settings.temporal_propagation,
+                                                  lambda index: board.update(request_id, frame=index))
+            except BaseException:
+                board.update(request_id, state="failed")
+                raise
+            board.update(request_id, state="finished")
             seconds = time.perf_counter() - started
         log.info(
             "propagate request_id=%s model=%s version=%s device=%s structure=%s interval=%d-%d frames=%d seconds=%.3f",
@@ -310,6 +372,14 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
             target_structure=parsed.target_structure,
             start=parsed.start, end=parsed.end, seconds=round(seconds, 3), frames=results,
         )
+
+    @app.get("/v1/progress/{request_id}")
+    async def progress(request: Request, request_id: str) -> Progress:
+        """Cheap and lock-free, so it answers while a propagate request is running."""
+        entry = request.app.state.progress.get(request_id)
+        if entry is None:
+            raise ServiceError(404, "not_found", f"No propagate request {request_id} is known (only the latest {ProgressBoard.KEEP} are kept).")
+        return entry
 
     @app.post("/v1/decode")
     async def decode(

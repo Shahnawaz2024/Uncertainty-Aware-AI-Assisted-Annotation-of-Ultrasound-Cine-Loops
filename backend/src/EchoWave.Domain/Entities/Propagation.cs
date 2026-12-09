@@ -54,6 +54,11 @@ public sealed class PropagationJob
 
     public int IntervalsDone => _intervals.Count(interval => interval.Status == IntervalStatus.Succeeded);
 
+    /// <summary>Frames the model has finished over all intervals, and the frames it fills in altogether.</summary>
+    public int FramesDone => _intervals.Sum(interval => interval.FramesDone);
+
+    public int FramesTotal => _intervals.Sum(interval => interval.FramesTotal);
+
     public bool IsActive => Status is JobStatus.Queued or JobStatus.Running;
 
     /// <summary>A queued job. E06 if the loop already has an active job.</summary>
@@ -210,12 +215,22 @@ public sealed class PropagationInterval
 
     public string? Error { get; private set; }
 
+    /// <summary>
+    /// How many of the inner frames the model has finished, as it reports them while the interval runs (frames are done
+    /// in frame order, so these are the first ones). All of them once the interval has succeeded.
+    /// </summary>
+    public int FramesDone { get; private set; }
+
+    /// <summary>The frames the model fills in: every frame strictly between the two ends.</summary>
+    public int FramesTotal => End - Start - 1;
+
     public FrameInterval Frames => new(Start, End);
 
     internal void Succeed()
     {
         EnsurePending();
         Status = IntervalStatus.Succeeded;
+        FramesDone = FramesTotal;
     }
 
     internal void Fail(string error)

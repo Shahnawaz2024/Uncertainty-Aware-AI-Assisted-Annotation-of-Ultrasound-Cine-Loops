@@ -50,7 +50,8 @@ public sealed record LoopView(
     int LatestVersion,
     IReadOnlyList<int> Anchors);
 
-public sealed record IntervalView(int Start, int End, IntervalStatus Status, string? Error);
+/// <summary>An interval of a job. FramesDone counts its inner frames finished so far, in frame order.</summary>
+public sealed record IntervalView(int Start, int End, IntervalStatus Status, string? Error, int FramesDone, int FramesTotal);
 
 public sealed record JobView(
     Guid Id,
@@ -63,7 +64,9 @@ public sealed record JobView(
     IReadOnlyList<IntervalView> Intervals,
     DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt,
-    DateTimeOffset? FinishedAt)
+    DateTimeOffset? FinishedAt,
+    int FramesDone,
+    int FramesTotal)
 {
     public static JobView From(PropagationJob job) => new(
         job.Id,
@@ -73,10 +76,12 @@ public sealed record JobView(
         job.IntervalsDone,
         job.Intervals.Count,
         job.CancelRequested,
-        job.Intervals.OrderBy(i => i.Start).Select(i => new IntervalView(i.Start, i.End, i.Status, i.Error)).ToList(),
+        job.Intervals.OrderBy(i => i.Start).Select(i => new IntervalView(i.Start, i.End, i.Status, i.Error, i.FramesDone, i.FramesTotal)).ToList(),
         job.CreatedAt,
         job.StartedAt,
-        job.FinishedAt);
+        job.FinishedAt,
+        job.FramesDone,
+        job.FramesTotal);
 }
 
 /// <summary>A frame's current working mask.</summary>

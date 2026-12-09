@@ -157,7 +157,7 @@ public sealed class PropagationJobRunner(
             job.ModelId,
             run.Task.TargetStructure);
         logger.LogInformation("Job {JobId}: frames {Interval}, request {RequestId}", job.Id, interval, request.RequestId.ToString("N"));
-        var result = await propagation.PropagateAsync(request, null, ct);
+        var result = await PropagateShowingProgressAsync(job, interval, request, ct);
 
         var returned = result.Frames.ToDictionary(frame => frame.FrameIndex);
         if (returned.Count != frames.Count || frames.Any(frame => !returned.ContainsKey(frame.FrameIndex)))
@@ -239,6 +239,46 @@ public sealed class PropagationJobRunner(
         {
             await transaction.CommitAsync(ct);
         }
+    }
+
+    /// <summary>
+    /// Calls the model and, while it works, saves how many of the interval's frames are done, so the job's status shows
+    /// the frames finished so far. The count is written straight to the row (the tracked interval is not touched), and only
+    /// from this method's own flow, between waits, so the context is never used by two threads at once.
+    /// </summary>
+    private async Task<PropagationResult> PropagateShowingProgressAsync(
+        PropagationJob job, FrameInterval interval, PropagationRequest request, CancellationToken ct)
+    {
+        var latest = new LatestProgress();
+        var call = propagation.PropagateAsync(request, latest, ct);
+        var intervalId = job.Intervals.Single(i => i.Start == interval.Start && i.End == interval.End).Id;
+        var saved = 0;
+        while (!call.IsCompleted)
+        {
+            await Task.WhenAny(call, Task.Delay(ProgressSaveInterval, ct));
+            var done = Math.Min(latest.FramesDone, interval.End - interval.Start - 1);
+            if (done > saved && !call.IsCompleted)
+            {
+                await db.PropagationIntervals.Where(i => i.Id == intervalId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(i => i.FramesDone, done), ct);
+                saved = done;
+            }
+        }
+
+        return await call;
+    }
+
+    /// <summary>How often the frames done are saved while an interval runs.</summary>
+    public static TimeSpan ProgressSaveInterval { get; set; } = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>Keeps only the newest report; the model's client reports from its own thread.</summary>
+    private sealed class LatestProgress : IProgress<PropagationProgress>
+    {
+        private int _framesDone;
+
+        public int FramesDone => Volatile.Read(ref _framesDone);
+
+        public void Report(PropagationProgress value) => Volatile.Write(ref _framesDone, value.FramesDone);
     }
 
     /// <summary>The current mask of a trusted frame: its review revision during review, else its working mask.</summary>

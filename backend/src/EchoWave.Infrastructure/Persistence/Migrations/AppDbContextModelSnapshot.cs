@@ -661,6 +661,10 @@ namespace EchoWave.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("error");
 
+                    b.Property<int>("FramesDone")
+                        .HasColumnType("integer")
+                        .HasColumnName("frames_done");
+
                     b.Property<Guid>("JobId")
                         .HasColumnType("uuid")
                         .HasColumnName("job_id");

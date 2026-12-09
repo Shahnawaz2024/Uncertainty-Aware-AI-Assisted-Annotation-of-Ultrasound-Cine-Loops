@@ -96,7 +96,7 @@ Propagation is disabled until **every selected anchor has an annotation**.
 
 When all anchors are annotated:
 
-**Run propagation** → marks the prototype propagation as complete and opens **Quality check & submit**.
+**Run propagation** → starts the propagation job and shows it frame by frame: anchors dark, finished frames green, the frame being worked on blue, waiting frames grey, with a count, a bar and the time left. When the job succeeds, **Quality check & submit** opens.
 
 ---
 
@@ -171,7 +171,7 @@ Returns the set to the annotator and unlocks the annotator workflow in the proto
 
 ## 6. Re-propagation workflow
 
-The screen displays the affected interval and progress information.
+The screen displays the affected interval and progress information, including the frame strip of that interval (done, working, waiting).
 
 ### Complete re-propagation (demo)
 
