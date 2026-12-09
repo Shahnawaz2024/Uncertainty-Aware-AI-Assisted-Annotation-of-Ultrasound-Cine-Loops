@@ -944,7 +944,7 @@ public partial class MainWindow : Window
             ("Annotator accounts", ShowManagerAccounts),
             ("Model evaluation", ShowEvaluationReport),
             ("Settings", ShowManagerSettings),
-            ("Sign out", ShowSignIn)));
+            ("Sign out", SignOut)));
     }
 
     private DataGrid CalibrationGrid(IReadOnlyList<CalibrationMetric> metrics)
@@ -1130,7 +1130,7 @@ public partial class MainWindow : Window
             ("Annotator accounts", ShowManagerAccounts),
             ("Model evaluation", ShowEvaluationReport),
             ("Settings", ShowManagerSettings),
-            ("Sign out", ShowSignIn)));
+            ("Sign out", SignOut)));
     }
 
     // ---------- Annotator screens ----------
@@ -1819,7 +1819,7 @@ public partial class MainWindow : Window
             var frames = new FrameProgress(this, _currentLoop.FrameCount, _currentLoop.Anchors, null, onDark: false);
             wait.Children.Add(Card(frames.View));
             SetContent(Shell(_currentUser?.DisplayName ?? "Annotator", "Annotator", wait,
-                ("My tasks", ShowAnnotatorTasks), ("Open annotation workspace", ShowWorkspace), ("Quality check & submit", ShowQualityCheck), ("Sign out", ShowSignIn)));
+                ("My tasks", ShowAnnotatorTasks), ("Open annotation workspace", ShowWorkspace), ("Quality check & submit", ShowQualityCheck), ("Sign out", SignOut)));
             frames.Update(job);
 
             while (job.Status is "Queued" or "Running")
@@ -1929,7 +1929,7 @@ public partial class MainWindow : Window
             ("My tasks", ShowAnnotatorTasks),
             ("Open annotation workspace", ShowWorkspace),
             ("Quality check & submit", ShowQualityCheck),
-            ("Sign out", ShowSignIn)));
+            ("Sign out", SignOut)));
     }
 
     private async void SubmitCurrentLoop()
@@ -2503,7 +2503,7 @@ public partial class MainWindow : Window
             ("Review flagged frame", ShowReviewFlagged),
             ("Re-propagation in progress", ShowRepropagation),
             ("Completeness & approval", ShowApproval),
-            ("Sign out", ShowSignIn)));
+            ("Sign out", SignOut)));
     }
 
     private void ShowReviewFlagged() => ShowReviewerFrameBrowser();
@@ -2794,7 +2794,7 @@ public partial class MainWindow : Window
             ("Review flagged frame", ShowReviewFlagged),
             ("Re-propagation in progress", ShowRepropagation),
             ("Completeness & approval", ShowApproval),
-            ("Sign out", ShowSignIn)));
+            ("Sign out", SignOut)));
     }
 
     // ---------- Helpers ----------

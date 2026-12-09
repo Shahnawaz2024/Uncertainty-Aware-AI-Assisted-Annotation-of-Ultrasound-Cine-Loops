@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using EchoWave.Domain.Anchors;
 using EchoWave.Tests.Infrastructure;
 
@@ -115,6 +116,23 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.True(Flagged(2));
         Assert.Equal([false, false, true, false], new[] { 0, 1, 2, 3 }.Select(Flagged)); // one-sided: each frame keeps its own flag
         Assert.All(Enumerable.Range(5, 8), index => Assert.True(Flagged(index))); // between anchors: the whole stretch (DECISIONS 34)
+    }
+
+    [DbFact]
+    public async Task A_propagated_frame_that_becomes_an_anchor_loses_its_old_score()
+    {
+        Factory.Model.AgreementByFrame[19] = 0.60; // flagged at first
+        using var s = await PropagatedLoopAsync(20, [4, 13]);
+        var url = $"/api/cine-loops/{s.LoopId}";
+        JsonElement Frame(JsonElement frames, int index) => frames.EnumerateArray().Single(f => f.GetProperty("index").GetInt32() == index);
+
+        var before = await ReadAsync(await s.Annotator.GetAsync($"{url}/frames"), HttpStatusCode.OK);
+        Assert.True(Frame(before, 19).GetProperty("result").GetProperty("isFlagged").GetBoolean());
+
+        await ReadAsync(await s.Annotator.PutAsJsonAsync($"{url}/anchors", new { anchors = new[] { 4, 13, 19 } }), HttpStatusCode.OK);
+        var after = await ReadAsync(await s.Annotator.GetAsync($"{url}/frames"), HttpStatusCode.OK);
+        Assert.True(Frame(after, 19).GetProperty("isAnchor").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, Frame(after, 19).GetProperty("result").ValueKind); // not counted as flagged any more
     }
 
     /// <summary>A new 20-frame loop in a new dataset and task, opened by the Annotator; its saved anchors.</summary>
