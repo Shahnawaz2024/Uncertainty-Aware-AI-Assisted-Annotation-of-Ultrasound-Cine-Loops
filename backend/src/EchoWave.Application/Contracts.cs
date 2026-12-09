@@ -50,8 +50,11 @@ public sealed record LoopView(
     int LatestVersion,
     IReadOnlyList<int> Anchors);
 
-/// <summary>An interval of a job. FramesDone counts its inner frames finished so far, in frame order.</summary>
-public sealed record IntervalView(int Start, int End, IntervalStatus Status, string? Error, int FramesDone, int FramesTotal);
+/// <summary>
+/// An interval of a job. FramesDone counts its frames to fill finished so far, in frame order. An untrusted end
+/// (TrustedStart or TrustedEnd false) is the loop's first or last frame, filled in from the other end only.
+/// </summary>
+public sealed record IntervalView(int Start, int End, IntervalStatus Status, string? Error, int FramesDone, int FramesTotal, bool TrustedStart, bool TrustedEnd);
 
 public sealed record JobView(
     Guid Id,
@@ -76,7 +79,7 @@ public sealed record JobView(
         job.IntervalsDone,
         job.Intervals.Count,
         job.CancelRequested,
-        job.Intervals.OrderBy(i => i.Start).Select(i => new IntervalView(i.Start, i.End, i.Status, i.Error, i.FramesDone, i.FramesTotal)).ToList(),
+        job.Intervals.OrderBy(i => i.Start).Select(i => new IntervalView(i.Start, i.End, i.Status, i.Error, i.FramesDone, i.FramesTotal, i.TrustedStart, i.TrustedEnd)).ToList(),
         job.CreatedAt,
         job.StartedAt,
         job.FinishedAt,
@@ -207,8 +210,8 @@ public sealed record FrameChangeView(int Index, double Motion, double Appearance
 public sealed record IntervalShareView(int Start, int End, double Share);
 
 /// <summary>
-/// The proposed anchors (UC-13, TC-EW-KF01): the first and last frames, plus one where half the change of a stretch
-/// holding more than 25% of it has built up, within 20% of the frames. Nothing is saved: PUT .../anchors does that.
+/// The proposed anchors (UC-13, DECISIONS 36): one per 10 frames (at least two, within 20% of the frames), each in the
+/// middle of an equal share of the loop's change. Nothing is saved: PUT .../anchors does that.
 /// </summary>
 public sealed record AnchorProposalView(
     Guid LoopId,

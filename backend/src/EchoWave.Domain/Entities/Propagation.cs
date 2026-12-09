@@ -201,6 +201,8 @@ public sealed class PropagationInterval
         JobId = jobId;
         Start = interval.Start;
         End = interval.End;
+        TrustedStart = interval.TrustedStart;
+        TrustedEnd = interval.TrustedEnd;
     }
 
     public Guid Id { get; private set; } = Guid.CreateVersion7();
@@ -211,20 +213,26 @@ public sealed class PropagationInterval
 
     public int End { get; private set; }
 
+    /// <summary>False for the frames before the first anchor: frame Start is filled in, tracked from End only.</summary>
+    public bool TrustedStart { get; private set; } = true;
+
+    /// <summary>False for the frames after the last anchor: frame End is filled in, tracked from Start only.</summary>
+    public bool TrustedEnd { get; private set; } = true;
+
     public IntervalStatus Status { get; private set; } = IntervalStatus.Pending;
 
     public string? Error { get; private set; }
 
     /// <summary>
-    /// How many of the inner frames the model has finished, as it reports them while the interval runs (frames are done
-    /// in frame order, so these are the first ones). All of them once the interval has succeeded.
+    /// How many of the frames to fill the model has finished, as it reports them while the interval runs (frames are
+    /// done in frame order, so these are the first ones). All of them once the interval has succeeded.
     /// </summary>
     public int FramesDone { get; private set; }
 
-    /// <summary>The frames the model fills in: every frame strictly between the two ends.</summary>
-    public int FramesTotal => End - Start - 1;
+    /// <summary>The frames the model fills in: every frame of the interval except its trusted ends.</summary>
+    public int FramesTotal => Frames.FramesToFill.Count;
 
-    public FrameInterval Frames => new(Start, End);
+    public FrameInterval Frames => new(Start, End, TrustedStart, TrustedEnd);
 
     internal void Succeed()
     {
@@ -292,8 +300,9 @@ public sealed class FrameResult
     /// <summary>
     /// Applies the stretch rule (<see cref="Reliability.AssessStretch"/>) to the results of one stretch: when any is
     /// flagged, the others are flagged as <see cref="FlagReason.WeakStretch"/>. Scores do not change. Only a stretch
-    /// scored with the agreement A (tracking from both trusted frames) is flagged as a whole; without A, R = 1 − U is a
-    /// per-frame score and each frame keeps its own flag.
+    /// scored with the agreement A of two tracks (between two trusted frames) is flagged as a whole; without A, R = 1 − U
+    /// is a per-frame score and each frame keeps its own flag. One-sided stretches are not passed here: their A compares
+    /// each frame's track with its own U-Net mask, so it is a per-frame score too (DECISIONS 36).
     /// </summary>
     public static void FlagStretch(IReadOnlyList<FrameResult> stretch)
     {

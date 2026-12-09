@@ -140,9 +140,10 @@ public sealed class PropagationJobRunner(
                 && annotation.FrameIndex <= interval.End)
             .ToDictionaryAsync(annotation => annotation.FrameIndex, ct);
 
-        // The interval's two ends are its trusted frames: anchors, or the nearest accepted or corrected frames.
+        // The interval's trusted ends: anchors, or the nearest accepted or corrected frames. A one-sided interval at the
+        // loop's first or last frame has only one (DECISIONS 36).
         var trusted = new List<TrustedMask>();
-        foreach (var end in new[] { interval.Start, interval.End })
+        foreach (var end in new[] { interval.TrustedStart ? interval.Start : -1, interval.TrustedEnd ? interval.End : -1 }.Where(end => end >= 0))
         {
             trusted.Add(new TrustedMask(end, await TrustedMaskPathAsync(run, annotations, end, ct)));
         }
@@ -188,7 +189,7 @@ public sealed class PropagationJobRunner(
         }
 
         var stretch = new List<FrameResult>();
-        foreach (var index in interval.InnerFrames)
+        foreach (var index in interval.FramesToFill)
         {
             if (run.Anchors.Contains(index) || trustedInReview.Contains(index))
             {
@@ -215,8 +216,12 @@ public sealed class PropagationJobRunner(
             annotation.MarkUpToDate();
         }
 
-        // The untrusted frames of this stretch go to review together when any of them is flagged (DECISIONS 34).
-        FrameResult.FlagStretch(stretch);
+        // The untrusted frames of a stretch between two trusted frames go to review together when any of them is flagged
+        // (DECISIONS 34). A one-sided stretch's frames are scored one by one (DECISIONS 36), so each keeps its own flag.
+        if (!interval.IsOneSided)
+        {
+            FrameResult.FlagStretch(stretch);
+        }
 
         if (job.RejectedFrame is { } rejected && interval.Contains(rejected))
         {
@@ -256,7 +261,7 @@ public sealed class PropagationJobRunner(
         while (!call.IsCompleted)
         {
             await Task.WhenAny(call, Task.Delay(ProgressSaveInterval, ct));
-            var done = Math.Min(latest.FramesDone, interval.End - interval.Start - 1);
+            var done = Math.Min(latest.FramesDone, interval.FramesToFill.Count);
             if (done > saved && !call.IsCompleted)
             {
                 await db.PropagationIntervals.Where(i => i.Id == intervalId)

@@ -1,4 +1,5 @@
 using EchoWave.Domain;
+using EchoWave.Domain.Propagation;
 using EchoWave.Domain.Entities;
 using EchoWave.Domain.Quality;
 using EchoWave.Domain.Review;
@@ -38,9 +39,21 @@ public class RepropagationTests
     }
 
     [Fact]
-    public void A_rejection_needs_a_trusted_frame_on_each_side()
+    public void Without_a_trusted_frame_on_one_side_the_rejection_runs_to_that_end_of_the_loop()
     {
-        TestData.Fails(() => Repropagation.Plan(20, new HashSet<int> { 0 }, rejectedFrame: 8));
+        var after = Repropagation.Plan(20, new HashSet<int> { 0 }, rejectedFrame: 8);
+        Assert.Equal(new FrameInterval(0, 19, trustedEnd: false), after.Interval);
+        Assert.Equal(Enumerable.Range(1, 19), after.FramesToRegenerate);
+
+        var before = Repropagation.Plan(20, new HashSet<int> { 12, 17 }, rejectedFrame: 3);
+        Assert.Equal(new FrameInterval(0, 12, trustedStart: false), before.Interval);
+        Assert.Equal(Enumerable.Range(0, 12), before.FramesToRegenerate);
+    }
+
+    [Fact]
+    public void A_rejection_needs_a_trusted_frame_and_a_frame_of_the_loop()
+    {
+        TestData.Fails(() => Repropagation.Plan(20, new HashSet<int>(), rejectedFrame: 8));
         TestData.Fails(() => Repropagation.Plan(20, Rc03Trusted, rejectedFrame: 20));
     }
 

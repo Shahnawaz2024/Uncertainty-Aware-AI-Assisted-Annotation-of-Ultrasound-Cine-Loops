@@ -85,7 +85,7 @@ internal sealed record ReviewSet(CineLoop Loop, int Version, VersionManifest Sub
     public IReadOnlySet<int> Trusted => ReviewQueue.TrustedFrames(Anchors, Items);
 
     /// <summary>The frames an active re-propagation is regenerating; the reviewer decides them once it ends (LLD 8.4).</summary>
-    public IReadOnlySet<int> Busy => ActiveJob?.Intervals.SelectMany(i => i.Frames.InnerFrames).ToHashSet() ?? new HashSet<int>();
+    public IReadOnlySet<int> Busy => ActiveJob?.Intervals.SelectMany(i => i.Frames.FramesToFill).ToHashSet() ?? new HashSet<int>();
 
     public CompletenessInput Input => new(
         Loop.FrameCount,

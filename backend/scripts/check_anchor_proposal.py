@@ -67,29 +67,20 @@ def reference_scores(frames: list[np.ndarray]) -> dict[str, np.ndarray]:
 
 
 def propose(scores: list[float]) -> list[int]:
-    """AnchorProposal.Propose (LLD 3.2), copied for the comparison: checked against the API on every loop."""
+    """AnchorProposal.Propose (DECISIONS 36), copied for the comparison: checked against the API on every loop."""
     count = len(scores)
-    anchors = {0, count - 1}
-    limit = max(2, count // 5)
-
-    def change(start: int, end: int) -> float:
-        return float(sum(scores[start + 1:end + 1]))
-
-    total = change(0, count - 1)
-    while len(anchors) < limit and total > 0:
-        ordered = sorted(anchors)
-        candidates = [(a, b) for a, b in zip(ordered, ordered[1:]) if b - a >= 2 and change(a, b) > 0.25 * total]
-        if not candidates:
-            break
-        start, end = max(candidates, key=lambda interval: (change(*interval), -interval[0]))
-        half, built, pick = change(start, end) / 2, 0.0, end - 1
-        for frame in range(start + 1, end):
-            built += scores[frame]
-            if built >= half:
-                pick = frame
-                break
-        anchors.add(pick)
-    return sorted(anchors)
+    k = min(max(2, -(-count // 10)), max(2, count // 5))  # one per 10 frames, at least 2, at most 20% of the frames
+    total = float(sum(scores))
+    if total <= 0:
+        return sorted({min(count - 1, (2 * j + 1) * count // (2 * k)) for j in range(k)})
+    built = np.cumsum(scores) / total
+    anchors: list[int] = []
+    for j in range(k):
+        hits = np.nonzero(built >= (2 * j + 1) / (2 * k))[0]
+        frame = int(hits[0]) if hits.size else count - 1
+        anchors.append(min(max(frame, anchors[-1] + 1 if anchors else 0), count - 1))
+    distinct = sorted(set(anchors))
+    return distinct if len(distinct) >= 2 else sorted({min(count - 1, (2 * j + 1) * count // (2 * k)) for j in range(k)})
 
 
 def lv_halfway(reference: np.ndarray) -> int:
@@ -209,11 +200,12 @@ def write_report(out: Path, results: list[dict[str, Any]], failures: list[str]) 
         "",
         f"Run {time.strftime('%Y-%m-%d %H:%M')}. {len(results)} loops (half sequences, ED to ES). Change score: per frame, the "
         "equal-weight mean of its share of the loop's Farneback motion and of its 1 - SSIM change, on frames shrunk to "
-        "128 x 128 and blurred. Rule (LLD 3.2): the first and last frames, then an extra anchor where half the change of "
-        "a stretch holding more than 25% of it has built up, within 20% of the frames.",
+        "128 x 128 and blurred. Rule (DECISIONS 36): one anchor per 10 frames (at least 2, at most 20% of the frames), each "
+        "where the change built up crosses the middle of an equal share of the loop's change; the first and last frames "
+        "need not be anchors.",
         "",
         f"- Anchors per loop: {min(len(r['proposed']) for r in results)} to {max(len(r['proposed']) for r in results)}; "
-        f"{at_cap} of {len(results)} loops reach the 20% cap (a loop under 15 frames allows no extra anchor).",
+        f"{at_cap} of {len(results)} loops reach the 20% cap.",
         f"- The LLD 3.2 score (mean absolute difference) proposes the same anchors in {same_as_mad} of {len(results)} loops.",
         f"- The extra anchor nearest the frame where the LV cavity area is halfway between ED and ES is "
         f"{np.median(distances):.0f} frames away (median; {min(distances)} to {max(distances)})." if distances else "- No extra anchors.",

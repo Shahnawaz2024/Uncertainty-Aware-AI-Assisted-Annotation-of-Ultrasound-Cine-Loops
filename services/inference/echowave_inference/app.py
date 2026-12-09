@@ -37,7 +37,7 @@ from echowave_inference.engine import STRUCTURE_LABELS, UNET_CLASSES, Engine, UN
 from echowave_inference.errors import ServiceError, invalid
 from echowave_inference.images import MAX_FRAMES, MIN_FRAMES, check_mask, decode_nifti, decode_png, encode_frames, mask_png, size
 from echowave_inference.quality import contour_uncertainty
-from echowave_inference.temporal import bidirectional_masks, fuse_masks
+from echowave_inference.temporal import bidirectional_masks, fuse_masks, fuse_one_sided, one_sided_masks
 from echowave_inference.video import decode_video, is_video
 
 log = logging.getLogger("echowave_inference")
@@ -57,7 +57,7 @@ class PropagateParams(BaseModel):
     end: int
     target_structure: Structure
     model_id: str
-    trusted_indices: list[int]  # frame indices of the `masks` parts, in the same order
+    trusted_indices: list[int]  # frame indices of the `masks` parts, in the same order; start or end (or both) among them
 
 
 class FrameResult(BaseModel):
@@ -66,7 +66,7 @@ class FrameResult(BaseModel):
     mask_png: str  # base64 PNG: 0 background, 255 structure
     area: int  # structure pixels in the mask
     uncertainty: float | None  # U in [0, 1]; None for trusted frames and empty masks
-    agreement: float | None  # Dice overlap of the directional masks, when enabled
+    agreement: float | None  # Dice of the two tracks; one-sided frames: Dice of the track and the U-Net mask; None without tracking
 
 
 class PropagateResponse(BaseModel):
@@ -76,7 +76,7 @@ class PropagateResponse(BaseModel):
     model_id: str
     model_version: str
     device: str
-    method: str  # "independent": each frame segmented on its own
+    method: str  # "independent", "bidirectional-optical-flow-unet" or, with an untrusted end, "one-sided-optical-flow-unet"
     target_structure: Structure
     start: int
     end: int
@@ -204,7 +204,8 @@ def parse_params(raw: str) -> PropagateParams:
 
 
 def check_interval(params: PropagateParams, frame_count: int, mask_count: int) -> None:
-    """The interval's frames are all present and both of its ends are trusted (they are the anchors)."""
+    """The interval's frames are all present and at least one of its ends is trusted. Both ends are trusted between
+    two anchors; at the loop's first or last frame only the end at the anchor is (DECISIONS 36)."""
     start, end, trusted = params.start, params.end, params.trusted_indices
     if start < 0 or end <= start:
         raise invalid("The interval needs 0 <= start < end.", start=start, end=end)
@@ -215,8 +216,8 @@ def check_interval(params: PropagateParams, frame_count: int, mask_count: int) -
     outside = [index for index in trusted if not start <= index <= end]
     if outside:
         raise invalid(f"Trusted frames must lie between {start} and {end}.", outside=outside)
-    if start not in trusted or end not in trusted:
-        raise invalid("The first and last frames of the interval must be trusted.", start=start, end=end)
+    if start not in trusted and end not in trusted:
+        raise invalid("The first or the last frame of the interval must be trusted.", start=start, end=end)
     if mask_count != len(trusted):
         raise invalid(f"{len(trusted)} trusted frames were listed, but {mask_count} masks were sent.")
 
@@ -242,9 +243,12 @@ def segment_interval(
     temporal: bool = False, on_frame: Callable[[int], None] | None = None,
 ) -> list[FrameResult]:
     """Trusted frames come back unchanged; every other frame is segmented and scored, in frame order, and reported to
-    `on_frame` as soon as it is done."""
+    `on_frame` as soon as it is done. Between trusted frames both tracks are fused with the U-Net; before the first
+    trusted frame or after the last one, the single track is."""
     label = STRUCTURE_LABELS[params.target_structure]
-    tracks = bidirectional_masks(images, {index - params.start: mask for index, (_, mask) in trusted.items()}) if temporal else {}
+    local = {index - params.start: mask for index, (_, mask) in trusted.items()}
+    tracks = bidirectional_masks(images, local) if temporal and len(local) >= 2 else {}
+    edges = one_sided_masks(images, local) if temporal else {}
     results = []
     for offset, image in enumerate(images):
         index = params.start + offset
@@ -259,9 +263,12 @@ def segment_interval(
         if segmentation.mask.shape != image.shape:
             raise RuntimeError(f"the model returned a {size(segmentation.mask.shape)} mask for a {size(image.shape)} frame")
         mask, uncertainty, agreement = segmentation.mask, segmentation.uncertainty, None
-        if offset in tracks:
-            forward, backward = tracks[offset]
-            mask, agreement = fuse_masks(forward, backward, mask)
+        if offset in tracks or offset in edges:
+            if offset in tracks:
+                forward, backward = tracks[offset]
+                mask, agreement = fuse_masks(forward, backward, mask)
+            else:
+                mask, agreement = fuse_one_sided(edges[offset], mask)
             if segmentation.entropy is not None:
                 uncertainty = contour_uncertainty(segmentation.entropy, mask, UNET_CLASSES)
         results.append(FrameResult(index=index, trusted=False, mask_png=b64(mask_png(mask)),
@@ -269,6 +276,13 @@ def segment_interval(
         if on_frame is not None:
             on_frame(index)
     return results
+
+
+def method_name(temporal: bool, params: PropagateParams, independent: str) -> str:
+    if not temporal:
+        return independent
+    one_sided = params.start not in params.trusted_indices or params.end not in params.trusted_indices
+    return "one-sided-optical-flow-unet" if one_sided else "bidirectional-optical-flow-unet"
 
 
 def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] = UNetEngine.from_settings) -> FastAPI:
@@ -368,7 +382,7 @@ def create_app(settings: Settings, engine_factory: Callable[[Settings], Engine] 
         )
         return PropagateResponse(
             request_id=request.state.request_id, model_id=engine.model_id, model_version=engine.model_version,
-            device=engine.device, method="bidirectional-optical-flow-unet" if settings.temporal_propagation else engine.method,
+            device=engine.device, method=method_name(settings.temporal_propagation, parsed, engine.method),
             target_structure=parsed.target_structure,
             start=parsed.start, end=parsed.end, seconds=round(seconds, 3), frames=results,
         )

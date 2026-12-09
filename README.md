@@ -244,7 +244,7 @@ The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_A
 | `GET /cine-loops/{id}` | assigned | The loop (size, frame count, frame rate) and its anchors |
 | `POST /cine-loops/{id}/open` | Annotator | Not started → In progress; reopens a returned set (Returned for correction → In progress) |
 | `GET /cine-loops/{id}/anchor-proposal` | assigned | Each frame's change score and the proposed anchors (saves nothing) |
-| `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set (the first and last frames always) |
+| `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set: at least 2 frames, anywhere (DECISIONS 36) |
 | `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator, Reviewer | Save a mask (PNG body) as a new revision; the reviewer's save under review is a correction |
 | `POST /cine-loops/{id}/propagation-jobs` | Annotator | Run propagation: 202 with the job |
 | `GET`, `DELETE /propagation-jobs/{id}` | assigned | Job status with `framesDone` / `framesTotal` for the job and each interval (updated while an interval runs); cancel |
@@ -312,16 +312,24 @@ How it works:
   (1 − SSIM).
 - **Combining them:** each measure becomes a share of its total over the loop, and the two shares are averaged with
   equal weight. The scores add up to 1.
-- **The rule (LLD 3.2):** the API proposes the first and last frames. Then any stretch holding more than 25% of the
-  change gets an extra anchor where half of its change has built up, up to 20% of the frames.
-- **Nothing is saved:** the Annotator keeps or changes the proposal with `PUT .../anchors`.
+- **The rule (DECISIONS 36, replacing LLD 3.2's first-and-last rule since 2026-12-09):** one anchor per 10 frames
+  (at least 2, at most 20% of the frames), each where the change built up crosses the middle of an equal share of the
+  loop's change. The first and last frames need not be anchors: the frames before the first anchor and after the last
+  are tracked from one side, and their agreement A is the overlap of the track and the U-Net mask.
+- **When it is saved:** opening a loop for the first time saves the proposal (evenly spaced anchors if the service
+  cannot score the frames). `GET .../anchor-proposal` saves nothing; the Annotator changes anchors with `PUT .../anchors`.
+
+Why: `services/inference/scripts/anchor_placement_eval.py` compared seven placements on all 200 validation and test
+loops (DECISIONS, "Where the anchors go"). With the one-sided score, anchors inside the loop needed the least work
+(anchors + flagged frames) and missed no frame below Dice 0.80; the AI-filled ED and ES frames scored 0.960 / 0.937 /
+0.942 against the expert masks.
 
 To check it on CAMUS:
 ```bash
 python backend/scripts/check_anchor_proposal.py     # 10 loops (patients 451-455, both views) -> outputs/anchor_check
 ```
 
-Result (2026-11-18):
+Result (2026-11-18, with the earlier first-and-last rule):
 - **Scores:** every change score matched the script's own recomputation to within 1e-6.
 - **Anchors:** every loop got 2 to 4 anchors and reached the 20% cap. The LLD's mean-absolute-difference score
   proposed the same anchors in all 10 loops.

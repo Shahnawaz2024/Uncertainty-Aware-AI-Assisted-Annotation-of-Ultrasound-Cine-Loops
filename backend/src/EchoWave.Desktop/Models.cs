@@ -53,7 +53,12 @@ public sealed record ScoreView(Guid JobId, double? Uncertainty, double? Agreemen
 public sealed record FrameView(int Index, bool IsAnchor, MaskView? Mask, ScoreView? Result);
 public sealed record SavedMask(int FrameIndex, int RevisionNo);
 /// <summary>An interval of a job; FramesDone counts its inner frames the model has finished, in frame order.</summary>
-public sealed record IntervalView(int Start, int End, string Status, string? Error, int FramesDone = 0, int FramesTotal = 0);
+public sealed record IntervalView(int Start, int End, string Status, string? Error, int FramesDone = 0, int FramesTotal = 0, bool TrustedStart = true, bool TrustedEnd = true)
+{
+    /// <summary>The frames the model fills in, in order: all of them except the trusted ends (DECISIONS 36).</summary>
+    public IReadOnlyList<int> FramesToFill => Enumerable.Range(Start, End - Start + 1)
+        .Where(frame => !(frame == Start && TrustedStart) && !(frame == End && TrustedEnd)).ToList();
+}
 public sealed record JobView(
     Guid Id,
     Guid LoopId,

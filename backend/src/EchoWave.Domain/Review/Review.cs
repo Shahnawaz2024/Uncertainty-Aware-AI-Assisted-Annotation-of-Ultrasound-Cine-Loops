@@ -52,14 +52,17 @@ public static class ReviewQueue
 /// <summary>A rejected frame's re-propagation: the interval between its nearest trusted frames.</summary>
 public sealed record RepropagationPlan(FrameInterval Interval, int RejectedFrame)
 {
-    /// <summary>Only the untrusted frames inside the interval are regenerated; its two ends are sent as anchors.</summary>
-    public IReadOnlyList<int> FramesToRegenerate => Interval.InnerFrames;
+    /// <summary>Only the untrusted frames of the interval are regenerated; its trusted ends are sent as anchors.</summary>
+    public IReadOnlyList<int> FramesToRegenerate => Interval.FramesToFill;
 }
 
 /// <summary>Reject and re-propagate (LLD 3.2, UC-20).</summary>
 public static class Repropagation
 {
-    /// <summary>Rejecting frame f re-propagates from the nearest trusted frame before f to the nearest trusted frame after f.</summary>
+    /// <summary>
+    /// Rejecting frame f re-propagates from the nearest trusted frame before f to the nearest trusted frame after f. With
+    /// no trusted frame on one side, the interval runs to that end of the loop and is tracked from one side (DECISIONS 36).
+    /// </summary>
     public static RepropagationPlan Plan(int frameCount, IReadOnlySet<int> trustedFrames, int rejectedFrame)
     {
         Guard.FrameIndex(rejectedFrame, frameCount);
@@ -71,14 +74,15 @@ public static class Repropagation
                 $"Frame {rejectedFrame} is trusted (an anchor, or accepted or corrected), so it cannot be rejected.");
         }
 
-        var before = trustedFrames.Where(frame => frame < rejectedFrame).DefaultIfEmpty(-1).Max();
+        var before = trustedFrames.Where(frame => frame >= 0 && frame < rejectedFrame).DefaultIfEmpty(-1).Max();
         var after = trustedFrames.Where(frame => frame > rejectedFrame && frame < frameCount).DefaultIfEmpty(-1).Min();
-        if (before < 0 || after < 0)
+        if (before < 0 && after < 0)
         {
-            throw DomainException.Invalid("The first and last frames must be trusted anchors before a frame can be rejected.");
+            throw DomainException.Invalid("A frame can be rejected only when the loop has a trusted frame to propagate from.");
         }
 
-        return new RepropagationPlan(new FrameInterval(before, after), rejectedFrame);
+        var interval = new FrameInterval(before < 0 ? 0 : before, after < 0 ? frameCount - 1 : after, trustedStart: before >= 0, trustedEnd: after >= 0);
+        return new RepropagationPlan(interval, rejectedFrame);
     }
 
     /// <summary>

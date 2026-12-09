@@ -150,8 +150,8 @@ public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassF
         Assert.Contains(myTasks.EnumerateArray(), t => t.GetProperty("id").GetGuid() == task.GetProperty("id").GetGuid());
         await AssertErrorAsync(await annotator.PutAsJsonAsync($"/api/cine-loops/{loopId}/anchors", new { anchors = new[] { 0, 9 } }), HttpStatusCode.Conflict, "E02");
         Assert.Equal("InProgress", (await ReadAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/open", null), HttpStatusCode.OK)).GetProperty("status").GetString());
-        await AssertErrorAsync(await annotator.PutAsJsonAsync($"/api/cine-loops/{loopId}/anchors", new { anchors = new[] { 0, 5 } }),
-            HttpStatusCode.BadRequest, "Validation", "The first and last frames (0 and 9) are always anchors and cannot be removed.");
+        await AssertErrorAsync(await annotator.PutAsJsonAsync($"/api/cine-loops/{loopId}/anchors", new { anchors = new[] { 5 } }),
+            HttpStatusCode.BadRequest, "Validation", "A cine loop needs at least 2 anchors.");
         var anchors = await ReadAsync(await annotator.PutAsJsonAsync($"/api/cine-loops/{loopId}/anchors", new { anchors = new[] { 9, 0, 5 } }), HttpStatusCode.OK);
         Assert.Equal(new[] { 0, 5, 9 }, anchors.GetProperty("anchors").EnumerateArray().Select(a => a.GetInt32()));
 
@@ -297,8 +297,8 @@ public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassF
             reviewerId = IdOf(people.Reviewer),
             loopIds = new[] { loopId },
         }), HttpStatusCode.Created);
-        await ReadAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/open", null), HttpStatusCode.OK);
-        foreach (var frame in new[] { 0, 3 })
+        var opened = await ReadAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/open", null), HttpStatusCode.OK);
+        foreach (var frame in opened.GetProperty("anchors").EnumerateArray().Select(a => a.GetInt32())) // the proposed anchors
         {
             await ReadAsync(await PutMaskAsync(annotator, loopId, frame, Images.Mask(32, 24)), HttpStatusCode.OK);
         }

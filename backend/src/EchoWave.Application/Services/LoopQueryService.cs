@@ -22,7 +22,8 @@ public sealed class LoopQueryService(IAppDbContext db, IArtifactStore store)
             .ToDictionary(a => a.FrameIndex, a => new MaskView(a.CurrentRevisionNo, a.Current!.Origin, a.IsOutOfDate));
 
         // The newest job that scored a frame gives its result; results exist only for intervals that succeeded.
-        // Re-propagations belong to a review and are shown by the review queue.
+        // Re-propagations belong to a review and are shown by the review queue. An anchor has no result, even when an
+        // earlier job filled it in before it became an anchor: its mask is drawn by a person and is not scored.
         var jobs = await db.PropagationJobs.Where(j => j.LoopId == loop.Id && j.Purpose == JobPurpose.Propagation)
             .Select(j => new { j.Id, j.CreatedAt }).ToListAsync(ct);
         var jobIds = jobs.Select(j => j.Id).ToArray();
@@ -35,7 +36,7 @@ public sealed class LoopQueryService(IAppDbContext db, IArtifactStore store)
             index,
             anchors.Contains(index),
             masks.GetValueOrDefault(index),
-            results.TryGetValue(index, out var r) ? new ScoreView(r.JobId, r.Uncertainty, r.Agreement, r.Score, r.IsFlagged, r.FlagReason) : null)).ToList();
+            !anchors.Contains(index) && results.TryGetValue(index, out var r) ? new ScoreView(r.JobId, r.Uncertainty, r.Agreement, r.Score, r.IsFlagged, r.FlagReason) : null)).ToList();
     }
 
     public async Task<byte[]> FrameImageAsync(User actor, Guid loopId, int frameIndex, CancellationToken ct)

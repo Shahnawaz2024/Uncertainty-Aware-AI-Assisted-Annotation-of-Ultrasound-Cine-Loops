@@ -70,6 +70,12 @@ The main screen contains:
 
 Moving the timeline changes the current frame and rebuilds the workspace around that frame.
 
+### Anchors chosen by the AI
+
+Opening a loop for the first time saves the AI's anchors: about one per 10 frames, placed so they split the video's
+motion into equal parts. They need not include the first or last frame. **Use the AI's anchors again** replaces the
+current anchors with the AI's proposal.
+
 ### Add as anchor
 
 If the current frame is not already an anchor:
@@ -78,7 +84,8 @@ If the current frame is not already an anchor:
 
 ### Remove anchor
 
-**Remove anchor** → removes the current frame from the anchor list and removes its manual annotation state.
+**Remove anchor** → removes the current frame from the anchor list and removes its manual annotation state. Any anchor
+can be removed while at least 2 remain.
 
 ### Annotate anchor
 

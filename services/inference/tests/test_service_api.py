@@ -108,6 +108,37 @@ def test_temporal_propagation_uses_both_anchors() -> None:
     assert np.all(output[(left | right) == 0] == 0)
 
 
+def test_frames_past_the_last_anchor_are_tracked_from_one_side() -> None:
+    fixed_image = encode_png(frame(0))
+    anchor = disk_mask(radius=8)
+    app = create_app(Settings(service_key=KEY, temporal_propagation=True), lambda _: FakeEngine())
+    data, files = propagate_request(0, 2, trusted=[0], frames=[fixed_image] * 3, masks=[encode_png(anchor)])
+    with TestClient(app, headers=HEADERS) as temporal_client:
+        response = temporal_client.post("/v1/propagate", data=data, files=files)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["method"] == "one-sided-optical-flow-unet"
+    first, middle, last = body["frames"]
+    assert first["trusted"] and not middle["trusted"] and not last["trusted"]
+    # The frames do not move, so the track is the anchor; A compares it with the stand-in U-Net's rectangle.
+    rectangle = np.zeros(SHAPE, bool)
+    rectangle[SHAPE[0] // 4 : 3 * SHAPE[0] // 4, SHAPE[1] // 4 : 3 * SHAPE[1] // 4] = True
+    tracked = anchor != 0
+    expected = 2 * np.count_nonzero(tracked & rectangle) / (np.count_nonzero(tracked) + np.count_nonzero(rectangle))
+    assert middle["agreement"] == pytest.approx(expected) and last["agreement"] == pytest.approx(expected)
+    assert np.array_equal(decode_b64_png(last["mask_png"]) == 255, tracked)
+
+
+def test_frames_before_the_first_anchor_are_tracked_from_one_side() -> None:
+    app = create_app(Settings(service_key=KEY, temporal_propagation=True), lambda _: FakeEngine())
+    data, files = propagate_request(0, 3, trusted=[3], frames=[encode_png(frame(0))] * 4, masks=[encode_png(disk_mask())])
+    with TestClient(app, headers=HEADERS) as temporal_client:
+        body = temporal_client.post("/v1/propagate", data=data, files=files).json()
+    assert body["method"] == "one-sided-optical-flow-unet"
+    assert [f["trusted"] for f in body["frames"]] == [False, False, False, True]
+    assert all(f["agreement"] is not None for f in body["frames"][:3])
+
+
 def test_other_model_is_refused(client: TestClient, engine: FakeEngine) -> None:
     data, files = propagate_request(0, 1, model_id="sam2")
     response = client.post("/v1/propagate", data=data, files=files)
@@ -123,7 +154,7 @@ def colour_png() -> bytes:
 INVALID_REQUESTS: dict[str, Callable[[], tuple]] = {
     "start not before end": lambda: propagate_request(3, 3),
     "fewer frames than the interval": lambda: propagate_request(0, 5, frames=[encode_png(frame(i)) for i in range(4)]),
-    "last frame not trusted": lambda: propagate_request(0, 3, trusted=[0]),
+    "neither end trusted": lambda: propagate_request(0, 3, trusted=[1], masks=[encode_png(disk_mask())]),
     "trusted frame outside the interval": lambda: propagate_request(0, 3, trusted=[0, 3, 9]),
     "trusted frame listed twice": lambda: propagate_request(0, 3, trusted=[0, 3, 3]),
     "fewer masks than trusted frames": lambda: propagate_request(0, 3, masks=[encode_png(disk_mask())]),
