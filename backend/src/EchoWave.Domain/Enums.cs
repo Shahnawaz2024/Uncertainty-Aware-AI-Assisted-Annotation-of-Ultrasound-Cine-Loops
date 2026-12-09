@@ -84,6 +84,9 @@ public enum FusionMethod
     Independent,
     DistanceWeighted,
     BidirectionalOpticalFlow,
+
+    /// <summary>Tracked from one trusted frame only (before the first or after the last anchor); A = Dice of track and U-Net.</summary>
+    OneSidedOpticalFlow,
 }
 
 public enum VersionKind

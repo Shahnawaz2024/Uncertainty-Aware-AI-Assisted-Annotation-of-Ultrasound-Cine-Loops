@@ -7,11 +7,12 @@ using Microsoft.EntityFrameworkCore;
 namespace EchoWave.Application.Services;
 
 /// <summary>Opening a loop, anchors and masks (module M4 of LLD 5.2).</summary>
-public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, IImageCodec codec, TimeProvider clock)
+public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, IImageCodec codec, TimeProvider clock, AnchorSelectionService anchorSelection)
 {
     /// <summary>
     /// The Annotator opens the loop: Not started → In progress (decision 5 in docs/design/DECISIONS.md), or reopens a
-    /// set returned for correction: Returned for correction → In progress.
+    /// set returned for correction: Returned for correction → In progress. A loop opened for the first time without
+    /// anchors gets the AI's proposed anchors (DECISIONS 36); the Annotator can change them.
     /// </summary>
     public async Task<LoopView> OpenAsync(User actor, Guid loopId, CancellationToken ct)
     {
@@ -31,13 +32,20 @@ public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, II
             await Loops.UpdateTaskStatusAsync(db, task, loop, ct);
             Audit.Record(db, clock.GetUtcNow(), actor, before == LoopStatus.ReturnedForCorrection ? "LoopReopened" : "LoopOpened",
                 nameof(CineLoop), loop.Id, loop.Id);
+            if (before == LoopStatus.NotStarted && task.UsesPropagation && !await db.AnchorFrames.AnyAsync(a => a.LoopId == loop.Id, ct))
+            {
+                var proposed = await anchorSelection.InitialAnchorsAsync(loop, ct);
+                db.AnchorFrames.AddRange(proposed.Select(frame => new AnchorFrame(loop.Id, frame)));
+                Audit.Record(db, clock.GetUtcNow(), actor, "AnchorsProposed", nameof(CineLoop), loop.Id, loop.Id, new { anchors = proposed });
+            }
+
             await db.SaveChangesAsync(ct);
         }
 
         return await Loops.ViewAsync(db, loop, ct);
     }
 
-    /// <summary>Saves the anchor set; the first and last frames must be in it (TC-EW-KF02).</summary>
+    /// <summary>Saves the anchor set: at least two frames, anywhere in the loop (DECISIONS 36).</summary>
     public async Task<LoopView> SaveAnchorsAsync(User actor, Guid loopId, IReadOnlyList<int> anchors, CancellationToken ct)
     {
         var (loop, task) = await Loops.LoadWithTaskAsync(db, loopId, ct);
@@ -49,7 +57,7 @@ public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, II
 
         db.AnchorFrames.RemoveRange(current.Where(a => !wanted.Contains(a.FrameIndex)));
         db.AnchorFrames.AddRange(wanted.Where(frame => !currentFrames.Contains(frame)).Select(frame => new AnchorFrame(loop.Id, frame)));
-        await Loops.MarkOutOfDateAsync(db, loop.Id, wanted, changed, ct);
+        await Loops.MarkOutOfDateAsync(db, loop.Id, loop.FrameCount, wanted, changed, ct);
         Audit.Record(db, clock.GetUtcNow(), actor, "AnchorsSaved", nameof(CineLoop), loop.Id, loop.Id, new { anchors = wanted });
         await db.SaveChangesAsync(ct);
         return await Loops.ViewAsync(db, loop, ct);
@@ -93,7 +101,7 @@ public sealed class AnnotationService(IAppDbContext db, IArtifactStore store, II
             var anchors = await db.AnchorFrames.Where(a => a.LoopId == loop.Id).Select(a => a.FrameIndex).OrderBy(f => f).ToListAsync(ct);
             if (anchors.Contains(frameIndex))
             {
-                await Loops.MarkOutOfDateAsync(db, loop.Id, anchors, [frameIndex], ct);
+                await Loops.MarkOutOfDateAsync(db, loop.Id, loop.FrameCount, anchors, [frameIndex], ct);
             }
 
             Audit.Record(db, clock.GetUtcNow(), actor, "MaskSaved", nameof(Annotation), annotation.Id, loop.Id,

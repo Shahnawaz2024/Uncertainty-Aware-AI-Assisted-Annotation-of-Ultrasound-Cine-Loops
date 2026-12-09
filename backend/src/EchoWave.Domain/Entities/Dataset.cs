@@ -66,7 +66,7 @@ public sealed class Dataset
     {
         if (minimum < AnchorRules.MinimumAnchors)
         {
-            throw DomainException.Invalid($"A cine loop needs at least {AnchorRules.MinimumAnchors} anchors: its first and last frames.");
+            throw DomainException.Invalid($"A cine loop needs at least {AnchorRules.MinimumAnchors} anchors.");
         }
 
         MinimumAnchors = minimum;

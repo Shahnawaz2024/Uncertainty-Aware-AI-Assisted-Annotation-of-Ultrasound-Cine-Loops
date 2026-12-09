@@ -354,7 +354,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         var rows = (await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/history"), HttpStatusCode.OK)).EnumerateArray().ToList();
         var actions = rows.Select(r => r.GetProperty("action").GetString()).ToList();
         Assert.Equal(
-            ["LoopUploaded", "LoopOpened", "AnchorsSaved", "MaskSaved", "MaskSaved", "MaskSaved", "PropagationStarted", "PropagationFinished", "LoopSubmitted", "FrameCorrected"],
+            ["LoopUploaded", "LoopOpened", "AnchorsProposed", "AnchorsSaved", "MaskSaved", "MaskSaved", "MaskSaved", "PropagationStarted", "PropagationFinished", "LoopSubmitted", "FrameCorrected"],
             actions);
         Assert.Equal(["Manager", "Annotator", "Annotator", "Expert Reviewer"],
             new[] { "LoopUploaded", "LoopOpened", "LoopSubmitted", "FrameCorrected" }.Select(a => rows.First(r => r.GetProperty("action").GetString() == a)

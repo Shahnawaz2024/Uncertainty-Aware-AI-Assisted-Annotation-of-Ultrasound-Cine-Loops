@@ -1265,13 +1265,20 @@ public partial class MainWindow : Window
             _currentLoop = loop.Status is "NotStarted" or "ReturnedForCorrection"
                 ? await _api.OpenLoopAsync(loop.Id)
                 : loop;
-            _currentFrame = 0;
+            // Opening a loop for the first time saves the AI's proposed anchors (DECISIONS 36). An older loop in progress
+            // without anchors asks for the proposal here.
+            if (_currentLoop.Status == "InProgress" && _currentLoop.Anchors.Count < 2)
+            {
+                try
+                {
+                    var proposal = await _api.GetAnchorSuggestionsAsync(_currentLoop.Id);
+                    _currentLoop = await _api.SaveAnchorsAsync(_currentLoop.Id, proposal.Proposed.ToArray());
+                }
+                catch (ApiException) { /* the Annotator can add anchors by hand */ }
+            }
             _anchorFrames.Clear();
             foreach (var anchor in _currentLoop.Anchors) _anchorFrames.Add(anchor);
-            _anchorFrames.Add(0);
-            _anchorFrames.Add(_currentLoop.FrameCount - 1);
-            if (_currentLoop.Status == "InProgress" && !_currentLoop.Anchors.OrderBy(frame => frame).SequenceEqual(_anchorFrames.OrderBy(frame => frame)))
-                _currentLoop = await _api.SaveAnchorsAsync(_currentLoop.Id, _anchorFrames.OrderBy(frame => frame).ToArray());
+            _currentFrame = _anchorFrames.Count > 0 ? _anchorFrames.Min() : 0;
             _annotatedAnchorFrames.Clear();
             ShowWorkspace();
         }
@@ -1297,8 +1304,8 @@ public partial class MainWindow : Window
         {
             _currentLoop = await _api.GetLoopAsync(_currentLoop.Id);
             _currentFrame = Math.Clamp(_currentFrame, 0, _currentLoop.FrameCount - 1);
-            _anchorFrames.Add(0);
-            _anchorFrames.Add(_currentLoop.FrameCount - 1);
+            _anchorFrames.Clear();
+            _anchorFrames.UnionWith(_currentLoop.Anchors); // the saved anchors, wherever they are
             _currentFrames = await _api.GetFramesAsync(_currentLoop.Id);
             _annotatedAnchorFrames.Clear();
             foreach (var frame in _currentFrames.Where(frame => _anchorFrames.Contains(frame.Index) && frame.Mask is not null))
@@ -1452,28 +1459,32 @@ public partial class MainWindow : Window
         var penHint = Txt("Trace a closed outline to fill the area inside it. For the myocardium, trace the outer and then the inner edge.", 11, false, _muted);
         penHint.TextWrapping = TextWrapping.Wrap;
         side.Children.Add(penHint);
-        var requiredAnchor = _currentFrame == 0 || _currentFrame == frameCount - 1;
-        var addAnchor = Btn(requiredAnchor ? "Required anchor" : "Add as anchor", () => AddCurrentAsAnchor(), true, 38);
-        addAnchor.IsEnabled = canEdit && !requiredAnchor && !_anchorFrames.Contains(_currentFrame);
+        var addAnchor = Btn(_anchorFrames.Contains(_currentFrame) ? "Anchor frame" : "Add as anchor", () => AddCurrentAsAnchor(), true, 38);
+        addAnchor.IsEnabled = canEdit && !_anchorFrames.Contains(_currentFrame);
         side.Children.Add(addAnchor);
         var removeAnchor = Btn("Remove anchor", () => RemoveCurrentAnchor(), false, 38);
         removeAnchor.Margin = new Thickness(0, 8, 0, 0);
-        removeAnchor.IsEnabled = canEdit && _anchorFrames.Contains(_currentFrame) && !requiredAnchor;
+        removeAnchor.IsEnabled = canEdit && _anchorFrames.Contains(_currentFrame) && _anchorFrames.Count > 2;
+        if (canEdit && _anchorFrames.Contains(_currentFrame) && _anchorFrames.Count <= 2)
+        {
+            removeAnchor.ToolTip = "A loop needs at least 2 anchors. Add another one first.";
+            ToolTipService.SetShowOnDisabled(removeAnchor, true);
+        }
         side.Children.Add(removeAnchor);
 
         side.Children.Add(new Border { Height = 18, Background = Brushes.Transparent });
         side.Children.Add(Txt($"ANCHOR FRAMES · {_anchorFrames.Count}", 13, true, _muted));
         if (_currentLoop.Status == "InProgress")
-            side.Children.Add(Btn("Suggest anchor frames", SuggestAnchors));
+        {
+            side.Children.Add(Txt("The AI placed these anchors so they split the video's motion into equal parts. Add or remove any (at least 2). Frames before the first and after the last anchor are filled in from one side.", 11, false, _muted));
+            side.Children.Add(Btn("Use the AI's anchors again", SuggestAnchors));
+        }
         foreach (var frame in _anchorFrames.OrderBy(x => x))
         {
             var row = new Grid { Margin = new Thickness(0, 6, 0, 0) };
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var required = frame == 0 || frame == frameCount - 1;
-            var status = _annotatedAnchorFrames.Contains(frame)
-                ? required ? "Required anchor · annotated" : "Annotated"
-                : required ? "Required anchor · awaiting annotation" : "Awaiting annotation";
+            var status = _annotatedAnchorFrames.Contains(frame) ? "Annotated" : "Awaiting annotation";
             var stateColor = _annotatedAnchorFrames.Contains(frame) ? _green : _orange;
             AddTo(row, Stack(Txt($"frame {frame:00}", 13, true), Txt(status + (frame == _currentFrame ? " · current" : ""), 11, false, stateColor)), 0);
             var action = _annotatedAnchorFrames.Contains(frame)
@@ -1606,16 +1617,18 @@ public partial class MainWindow : Window
         try
         {
             var suggestion = await _api.GetAnchorSuggestionsAsync(loop.Id);
-            var extra = suggestion.Proposed.Except(loop.Anchors).Order().ToArray();
+            var proposed = suggestion.Proposed.Order().ToArray();
             if (_currentLoop?.Id != loop.Id) return;
-            if (extra.Length == 0)
+            if (proposed.SequenceEqual(loop.Anchors.Order()))
             {
-                MessageBox.Show("The backend suggested no additional anchors for this loop.", "EchoWave");
+                MessageBox.Show($"The anchors are already the AI's: frames {string.Join(", ", proposed)}.", "EchoWave");
                 return;
             }
-            if (MessageBox.Show($"Add suggested frames {string.Join(", ", extra)} to the current anchors?",
+            if (MessageBox.Show($"Use the AI's anchors, frames {string.Join(", ", proposed)}, instead of frames {string.Join(", ", loop.Anchors.Order())}? " +
+                    "Masks you drew stay saved; frames that stop being anchors are filled in by the AI.",
                     "EchoWave", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            _currentLoop = await _api.SaveAnchorsAsync(loop.Id, loop.Anchors.Union(extra).Order().ToArray());
+            _currentLoop = await _api.SaveAnchorsAsync(loop.Id, proposed);
+            _anchorFrames.Clear();
             _anchorFrames.UnionWith(_currentLoop.Anchors);
             ShowWorkspace();
         }
@@ -1624,8 +1637,13 @@ public partial class MainWindow : Window
 
     private async void RemoveCurrentAnchor()
     {
-        if (_currentLoop is null || _currentFrame == 0 || _currentFrame == _currentLoop.FrameCount - 1) return;
-        if (!_anchorFrames.Remove(_currentFrame)) return;
+        if (_currentLoop is null || !_anchorFrames.Contains(_currentFrame)) return;
+        if (_anchorFrames.Count <= 2)
+        {
+            MessageBox.Show("A loop needs at least 2 anchors. Add another one before removing this one.", "EchoWave");
+            return;
+        }
+        _anchorFrames.Remove(_currentFrame);
         _annotatedAnchorFrames.Remove(_currentFrame);
         if (_anchorFrames.Count < 2) _propagationComplete = false;
         await SaveAnchorSetAsync();
@@ -2194,7 +2212,8 @@ public partial class MainWindow : Window
             _liveRepropagationStatus = Txt("", 12, color: Brushes.White);
             _liveRepropagationProgress = new ProgressBar { Height = 6, Margin = new Thickness(0, 12, 0, 9), Foreground = _green };
             var range = activeJob.Intervals.FirstOrDefault();
-            _liveRepropagationFrames = new FrameProgress(this, _currentLoop.FrameCount, range is null ? [] : [range.Start, range.End],
+            int[] rangeTrusted = range is null ? [] : new[] { range.TrustedStart ? range.Start : -1, range.TrustedEnd ? range.End : -1 }.Where(f => f >= 0).ToArray();
+            _liveRepropagationFrames = new FrameProgress(this, _currentLoop.FrameCount, rangeTrusted,
                 range is null ? null : (range.Start, range.End), onDark: true);
             var panel = Stack(
                 Txt("Re-propagating interval", 16, true, Brushes.White), _liveRepropagationProgress, _liveRepropagationStatus, _liveRepropagationFrames.View,
@@ -2213,7 +2232,10 @@ public partial class MainWindow : Window
         details.Children.Add(Txt(selected.IsFlagged ? "QUALITY SIGNALS" : "NORMAL FRAME", 12, true, _muted));
         details.Children.Add(Txt($"Reliability score                 {FormatReviewMetric(selected.Score)}", 14, false, selected.IsFlagged ? _orange : _green));
         details.Children.Add(Txt($"Model uncertainty              {FormatReviewMetric(selected.Uncertainty)}", 14));
-        details.Children.Add(Txt($"Forward-backward agreement   {FormatReviewMetric(selected.Agreement)}", 14));
+        details.Children.Add(Txt($"Agreement (A)                      {FormatReviewMetric(selected.Agreement)}", 14));
+        var agreementNote = Txt("Between two anchors: overlap of the forward and backward tracks. Before the first or after the last anchor: overlap of the track and the U-Net.", 11, false, _muted);
+        agreementNote.TextWrapping = TextWrapping.Wrap;
+        details.Children.Add(agreementNote);
         var reasonText = Txt($"Flag reason: {FlagReasonText(selected.FlagReason)}", 13);
         reasonText.TextWrapping = TextWrapping.Wrap;
         details.Children.Add(reasonText);
@@ -2841,11 +2863,12 @@ public partial class MainWindow : Window
             var current = job.Intervals.FirstOrDefault(i => i.Status == "Pending");
             foreach (var (frame, (cell, label)) in _cells)
             {
-                var interval = job.Intervals.FirstOrDefault(i => frame > i.Start && frame < i.End);
+                var interval = job.Intervals.FirstOrDefault(i => i.FramesToFill.Contains(frame));
+                var position = interval is null ? -1 : IndexOf(interval.FramesToFill, frame); // frames are done in order
                 var state = _trusted.Contains(frame) || interval is null ? "anchor"
-                    : interval.Status == "Succeeded" || frame - interval.Start <= interval.FramesDone ? "done"
+                    : interval.Status == "Succeeded" || position < interval.FramesDone ? "done"
                     : interval.Status == "Failed" ? "failed"
-                    : job.Status == "Running" && interval == current && frame - interval.Start == interval.FramesDone + 1 ? "working"
+                    : job.Status == "Running" && interval == current && position == interval.FramesDone ? "working"
                     : "waiting";
                 Paint(cell, label, state);
             }
@@ -2876,6 +2899,13 @@ public partial class MainWindow : Window
             }
 
             _detail.Text = $"Stretch {Math.Min(job.IntervalsDone + 1, job.IntervalsTotal)} of {job.IntervalsTotal} between anchors{left}";
+        }
+
+        private static int IndexOf(IReadOnlyList<int> frames, int frame)
+        {
+            for (var i = 0; i < frames.Count; i++)
+                if (frames[i] == frame) return i;
+            return -1;
         }
 
         private void Paint(Border cell, TextBlock? label, string state)

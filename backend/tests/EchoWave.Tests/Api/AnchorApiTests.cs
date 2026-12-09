@@ -33,13 +33,15 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.Equal(Scores, frames.Select(f => f.GetProperty("score").GetDouble()));
         Assert.Equal((0.5, 0.5), (proposal.GetProperty("motionWeight").GetDouble(), proposal.GetProperty("appearanceWeight").GetDouble()));
 
-        // Frames 0 and 19 and at most 4 frames (20%), as the rule gives them; each extra one splits a stretch of more than 25%.
+        // One anchor per 10 frames, each in the middle of an equal share of the change: a quarter of it has built up by
+        // frame 4 and three quarters by frame 15 (DECISIONS 36). The first and last frames are not anchors.
         var proposed = proposal.GetProperty("proposed").EnumerateArray().Select(a => a.GetInt32()).ToList();
-        Assert.Equal([0, 4, 8, 19], proposed);
+        Assert.Equal([4, 15], proposed);
         Assert.Equal(AnchorProposal.Propose(Scores), proposed);
         Assert.Equal(4, proposal.GetProperty("maxAnchors").GetInt32());
         Assert.Equal(proposed, frames.Where(f => f.GetProperty("isProposed").GetBoolean()).Select(f => f.GetProperty("index").GetInt32()));
         var shares = proposal.GetProperty("intervals").EnumerateArray().Select(i => i.GetProperty("share").GetDouble()).ToList();
+        Assert.Equal(3, shares.Count); // 0–4 (one-sided), 4–15 and 15–19 (one-sided)
         Assert.Equal(1.0, shares.Sum(), precision: 9);
         Assert.Equal(0.33 / 1.02, shares[0], precision: 9);
         Assert.Equal([0, 19], proposal.GetProperty("saved").EnumerateArray().Select(a => a.GetInt32()));
@@ -56,16 +58,87 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
     }
 
     [DbFact]
-    public async Task KF02_the_Annotator_adds_and_removes_anchors_but_not_the_first_or_last()
+    public async Task KF02_the_Annotator_adds_and_removes_any_anchor_but_keeps_at_least_two()
     {
         using var s = await PropagatedLoopAsync(20, [0, 19], propagate: false);
         var url = $"/api/cine-loops/{s.LoopId}/anchors";
 
         var added = await ReadAsync(await s.Annotator.PutAsJsonAsync(url, new { anchors = new[] { 0, 10, 19 } }), HttpStatusCode.OK);
         Assert.Equal([0, 10, 19], added.GetProperty("anchors").EnumerateArray().Select(a => a.GetInt32()));
-        var removed = await ReadAsync(await s.Annotator.PutAsJsonAsync(url, new { anchors = new[] { 0, 19 } }), HttpStatusCode.OK);
-        Assert.Equal([0, 19], removed.GetProperty("anchors").EnumerateArray().Select(a => a.GetInt32()));
-        await AssertErrorAsync(await s.Annotator.PutAsJsonAsync(url, new { anchors = new[] { 0, 10 } }), HttpStatusCode.BadRequest, "Validation",
-            "The first and last frames (0 and 19) are always anchors and cannot be removed.");
+        var moved = await ReadAsync(await s.Annotator.PutAsJsonAsync(url, new { anchors = new[] { 13, 4 } }), HttpStatusCode.OK);
+        Assert.Equal([4, 13], moved.GetProperty("anchors").EnumerateArray().Select(a => a.GetInt32()));
+        await AssertErrorAsync(await s.Annotator.PutAsJsonAsync(url, new { anchors = new[] { 10 } }), HttpStatusCode.BadRequest, "Validation",
+            "A cine loop needs at least 2 anchors.");
+    }
+
+    [DbFact]
+    public async Task Opening_a_loop_saves_the_proposed_anchors_or_evenly_spaced_ones_without_the_service()
+    {
+        using var s = await PropagatedLoopAsync(20, [0, 19], propagate: false); // signs in the people and makes a task
+        Factory.Model.ChangeScores = Scores;
+        var proposed = await NewOpenedLoopAnchorsAsync(s);
+        Assert.Equal([4, 15], proposed);
+
+        Factory.Model.ChangeScores = null;
+        Factory.Model.Ready = false;
+        try
+        {
+            Assert.Equal(AnchorProposal.Even(20), await NewOpenedLoopAnchorsAsync(s)); // [5, 15]
+        }
+        finally
+        {
+            Factory.Model.Ready = true;
+        }
+    }
+
+    [DbFact]
+    public async Task Anchors_inside_the_loop_fill_in_the_first_and_last_frames_from_one_side()
+    {
+        Factory.Model.AgreementByFrame[2] = 0.60; // one low frame in each kind of stretch
+        Factory.Model.AgreementByFrame[8] = 0.60;
+        using var s = await PropagatedLoopAsync(20, [4, 13], propagate: false);
+        var started = await ReadAsync(await s.Annotator.PostAsync($"/api/cine-loops/{s.LoopId}/propagation-jobs", null), HttpStatusCode.Accepted);
+        var job = await RunJobAsync(s.Annotator, started.GetProperty("id").GetGuid());
+        Assert.Equal("Succeeded", job.GetProperty("status").GetString());
+        var intervals = job.GetProperty("intervals").EnumerateArray()
+            .Select(i => (i.GetProperty("start").GetInt32(), i.GetProperty("end").GetInt32(), i.GetProperty("trustedStart").GetBoolean(), i.GetProperty("trustedEnd").GetBoolean(), i.GetProperty("framesDone").GetInt32()))
+            .ToList();
+        Assert.Equal([(0, 4, false, true, 4), (4, 13, true, true, 8), (13, 19, true, false, 6)], intervals);
+        Assert.Equal(18, job.GetProperty("framesTotal").GetInt32());
+
+        var requests = Factory.Model.Requests.OrderBy(r => r.Start).ToList();
+        Assert.Equal([[4], [4, 13], [13]], requests.Select(r => r.Trusted.Select(t => t.FrameIndex).ToArray()));
+
+        var frames = (await ReadAsync(await s.Annotator.GetAsync($"/api/cine-loops/{s.LoopId}/frames"), HttpStatusCode.OK)).EnumerateArray().ToList();
+        Assert.All(frames, f => Assert.True(f.GetProperty("mask").ValueKind == System.Text.Json.JsonValueKind.Object, $"frame {f.GetProperty("index")} has a mask"));
+        bool Flagged(int index) => frames[index].GetProperty("result").GetProperty("isFlagged").GetBoolean();
+        Assert.True(Flagged(2));
+        Assert.Equal([false, false, true, false], new[] { 0, 1, 2, 3 }.Select(Flagged)); // one-sided: each frame keeps its own flag
+        Assert.All(Enumerable.Range(5, 8), index => Assert.True(Flagged(index))); // between anchors: the whole stretch (DECISIONS 34)
+    }
+
+    /// <summary>A new 20-frame loop in a new dataset and task, opened by the Annotator; its saved anchors.</summary>
+    private async Task<int[]> NewOpenedLoopAnchorsAsync(LoopSetup s)
+    {
+        var people = await PeopleAsync();
+        var datasetId = (await ReadAsync(await s.Manager.PostAsJsonAsync("/api/datasets", new { name = $"Proposal {Guid.NewGuid():N}" }), HttpStatusCode.Created))
+            .GetProperty("id").GetGuid();
+        var loop = await ReadAsync(await s.Manager.PostAsync($"/api/datasets/{datasetId}/cine-loops", PngSequence(20)), HttpStatusCode.Created);
+        var loopId = loop.GetProperty("id").GetGuid();
+        var users = await ReadAsync(await s.Manager.GetAsync("/api/users"), HttpStatusCode.OK);
+        Guid IdOf(string username) => users.EnumerateArray().Single(u => u.GetProperty("username").GetString() == username).GetProperty("id").GetGuid();
+        await ReadAsync(await s.Manager.PostAsJsonAsync("/api/tasks", new
+        {
+            datasetId,
+            name = "Proposal",
+            targetStructure = "LVCavity",
+            annotationType = "Mask",
+            annotatorId = IdOf(people.Annotator),
+            reviewerId = IdOf(people.Reviewer),
+            loopIds = new[] { loopId },
+        }), HttpStatusCode.Created);
+        using var annotator = await SignInAsync(people.Annotator);
+        var opened = await ReadAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/open", null), HttpStatusCode.OK);
+        return opened.GetProperty("anchors").EnumerateArray().Select(a => a.GetInt32()).ToArray();
     }
 }

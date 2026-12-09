@@ -5,7 +5,7 @@ using EchoWave.Domain.Propagation;
 
 namespace EchoWave.Tests;
 
-/// <summary>The anchor rules and proposal of LLD 3.2 (TC-EW-KF01, KF02).</summary>
+/// <summary>The anchor rules and proposal (LLD 3.2 with DECISIONS 36: anchors anywhere; TC-EW-KF01, KF02).</summary>
 public class AnchorTests
 {
     [Fact]
@@ -15,12 +15,12 @@ public class AnchorTests
     }
 
     [Fact]
-    public void KF02_the_first_and_last_frames_cannot_be_removed()
+    public void Anchors_can_be_any_frames_but_there_are_at_least_two()
     {
-        var error = TestData.Fails(() => AnchorRules.Validate(20, [0, 10]));
-
-        Assert.Equal("The first and last frames (0 and 19) are always anchors and cannot be removed.", error.Message);
-        TestData.Fails(() => AnchorRules.Validate(20, [10, 19]));
+        Assert.Equal(new[] { 4, 13 }, AnchorRules.Validate(20, [13, 4])); // neither the first nor the last frame
+        Assert.Equal(new[] { 0, 10 }, AnchorRules.Validate(20, [0, 10]));
+        var error = TestData.Fails(() => AnchorRules.Validate(20, [10, 10]));
+        Assert.Equal("A cine loop needs at least 2 anchors.", error.Message);
     }
 
     [Fact]
@@ -41,42 +41,58 @@ public class AnchorTests
         Assert.Equal(max, AnchorRules.MaxProposed(frames));
     }
 
+    [Theory]
+    [InlineData(10, 2)]
+    [InlineData(18, 2)]
+    [InlineData(20, 2)]
+    [InlineData(21, 3)]
+    [InlineData(30, 3)]
+    [InlineData(113, 12)]
+    [InlineData(5, 2)]
+    public void A_loop_gets_one_anchor_per_10_frames_and_at_least_two(int frames, int anchors)
+    {
+        Assert.Equal(anchors, AnchorProposal.Count(frames));
+    }
+
     [Fact]
-    public void KF01_with_even_change_the_interval_with_most_change_is_split_first()
+    public void KF01_with_even_change_the_anchors_sit_in_the_middles_of_equal_parts()
     {
         var scores = Enumerable.Range(0, 20).Select(frame => frame == 0 ? 0.0 : 1.0).ToList();
 
-        Assert.Equal(new[] { 0, 5, 10, 19 }, AnchorProposal.Propose(scores));
+        Assert.Equal(new[] { 5, 15 }, AnchorProposal.Propose(scores));
+        Assert.Equal(new[] { 5, 15 }, AnchorProposal.Even(20));
+        Assert.Equal(new[] { 4, 13 }, AnchorProposal.Even(18));
     }
 
     [Fact]
-    public void KF01_extra_anchors_go_where_half_of_an_intervals_change_has_built_up()
+    public void KF01_anchors_follow_the_change()
     {
         var scores = Enumerable.Range(0, 20).Select(frame => frame >= 15 ? 5.0 : 0.0).ToList(); // all motion in frames 15 to 19
 
-        Assert.Equal(new[] { 0, 16, 17, 19 }, AnchorProposal.Propose(scores));
+        Assert.Equal(new[] { 16, 18 }, AnchorProposal.Propose(scores)); // where a quarter and three quarters of it have built up
     }
 
     [Fact]
-    public void KF01_no_anchor_is_added_without_change_or_room()
+    public void KF01_a_still_loop_gets_evenly_spaced_anchors()
     {
-        Assert.Equal(new[] { 0, 19 }, AnchorProposal.Propose(new double[20])); // a still loop
-        Assert.Equal(new[] { 0, 9 }, AnchorProposal.Propose(Enumerable.Repeat(1.0, 10).ToList())); // 20% of 10 frames is 2
+        Assert.Equal(new[] { 5, 15 }, AnchorProposal.Propose(new double[20]));
+        Assert.Equal(new[] { 2, 7 }, AnchorProposal.Propose(Enumerable.Repeat(1.0, 10).ToList()));
     }
 
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
-    public void KF01_a_20_frame_proposal_keeps_both_ends_and_at_most_4_anchors(int seed)
+    public void KF01_a_20_frame_proposal_has_two_distinct_anchors_inside_the_loop(int seed)
     {
         var random = new Random(seed);
         var scores = Enumerable.Range(0, 20).Select(frame => frame == 0 ? 0 : random.NextDouble()).ToList();
 
         var anchors = AnchorProposal.Propose(scores);
 
-        Assert.Equal((0, 19), (anchors[0], anchors[^1]));
-        Assert.InRange(anchors.Count, 2, 4);
+        Assert.Equal(2, anchors.Count);
+        Assert.True(anchors[0] < anchors[1]);
+        Assert.All(anchors, frame => Assert.InRange(frame, 0, 19));
     }
 
     [Fact]
@@ -85,16 +101,23 @@ public class AnchorTests
         var intervals = FrameInterval.BetweenAnchors([19, 0, 8]);
 
         Assert.Equal(new[] { new FrameInterval(0, 8), new FrameInterval(8, 19) }, intervals);
-        Assert.Equal(Enumerable.Range(1, 7), intervals[0].InnerFrames);
+        Assert.Equal(Enumerable.Range(1, 7), intervals[0].FramesToFill);
     }
 
     [Fact]
-    public void Changing_an_anchor_puts_its_neighbouring_intervals_out_of_date()
+    public void The_frames_before_the_first_and_after_the_last_anchor_are_one_sided_intervals()
     {
-        int[] anchors = [0, 8, 19];
+        var intervals = FrameInterval.Covering([12, 3], 18);
 
-        Assert.Equal(new[] { new FrameInterval(0, 8), new FrameInterval(8, 19) }, FrameInterval.Touching(anchors, 8));
-        Assert.Equal(new[] { new FrameInterval(0, 8) }, FrameInterval.Touching(anchors, 0));
+        Assert.Equal(
+            new[] { new FrameInterval(0, 3, trustedStart: false), new FrameInterval(3, 12), new FrameInterval(12, 17, trustedEnd: false) },
+            intervals);
+        Assert.Equal(new[] { 0, 1, 2 }, intervals[0].FramesToFill);
+        Assert.Equal(Enumerable.Range(4, 8), intervals[1].FramesToFill);
+        Assert.Equal(new[] { 13, 14, 15, 16, 17 }, intervals[2].FramesToFill);
+        Assert.Equal((true, false, true), (intervals[0].IsOneSided, intervals[1].IsOneSided, intervals[2].IsOneSided));
+        Assert.Equal(new[] { new FrameInterval(0, 17) }, FrameInterval.Covering([0, 17], 18)); // anchors at both ends: nothing one-sided
+        TestData.Fails(() => new FrameInterval(0, 5, trustedStart: false, trustedEnd: false));
     }
 }
 

@@ -678,6 +678,14 @@ namespace EchoWave.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("status");
 
+                    b.Property<bool>("TrustedEnd")
+                        .HasColumnType("boolean")
+                        .HasColumnName("trusted_end");
+
+                    b.Property<bool>("TrustedStart")
+                        .HasColumnType("boolean")
+                        .HasColumnName("trusted_start");
+
                     b.HasKey("Id")
                         .HasName("pk_propagation_intervals");
 

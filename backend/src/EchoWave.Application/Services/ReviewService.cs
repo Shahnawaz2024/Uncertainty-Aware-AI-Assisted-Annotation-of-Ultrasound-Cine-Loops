@@ -184,7 +184,7 @@ public sealed class ReviewService(
             }
 
             var newAnchors = anchors.Union(corrected.Select(f => f.Index)).Order().ToList();
-            await Loops.MarkOutOfDateAsync(db, loop.Id, newAnchors, corrected.Select(f => f.Index), ct);
+            await Loops.MarkOutOfDateAsync(db, loop.Id, loop.FrameCount, newAnchors, corrected.Select(f => f.Index), ct);
             await Loops.UpdateTaskStatusAsync(db, task, loop, ct);
             Audit.Record(db, now, actor, "LoopReturned", nameof(LoopReturn), loopReturn.Id, loop.Id,
                 new { version = set.Version, reason = loopReturn.Reason, correctedFramesCopied = corrected.Select(f => f.Index) });

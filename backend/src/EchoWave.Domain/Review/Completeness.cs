@@ -112,7 +112,7 @@ public static class Completeness
     public static CompletenessReport Evaluate(CompletenessInput input)
     {
         var anchors = input.Anchors.Distinct().Order().ToList();
-        var intervals = anchors.Count >= 2 ? FrameInterval.BetweenAnchors(anchors) : [];
+        var intervals = anchors.Count > 0 && anchors[^1] < input.FrameCount ? FrameInterval.Covering(anchors, input.FrameCount) : [];
         var frames = Enumerable.Range(0, input.FrameCount).ToList();
 
         var missing = frames.Where(f => !input.FramesWithMask.Contains(f) && !anchors.Contains(f)).ToList();
@@ -164,7 +164,7 @@ public static class Completeness
             : $"Run propagation again for frames {JoinWithAnd(intervals.Select(i => i.ToString()).ToList())}.";
 
     private static List<FrameInterval> Touching(IReadOnlyList<FrameInterval> intervals, IReadOnlyCollection<int> frames) =>
-        intervals.Where(interval => frames.Any(f => interval.Start < f && f < interval.End)).ToList();
+        intervals.Where(interval => frames.Any(f => interval.FramesToFill.Contains(f))).ToList();
 
     /// <summary>"Frame 3", or runs of frames: "Frames 1–4 and 6–8".</summary>
     private static string Ranges(IReadOnlyList<int> frames)

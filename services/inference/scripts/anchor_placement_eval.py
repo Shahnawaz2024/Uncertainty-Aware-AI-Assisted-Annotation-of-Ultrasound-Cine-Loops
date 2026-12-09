@@ -10,7 +10,7 @@ does, and scores every propagated frame.
 
 Strategies (anchor frames of an n-frame loop; frame 0 is ED and frame n-1 is ES):
   ends       the first and last frames, and for k > 2 frames evenly spaced between them (today's fixed anchors)
-  proposal   the app's current proposal: the ends plus a frame where half the change of a stretch holding over 25% of
+  proposal   the app's proposal before DECISIONS 36 (2026-12-09): the ends plus a frame where half the change of a stretch holding over 25% of
              the loop's change has built up, while the anchors stay within 20% of the frames (AnchorProposal.Propose).
              It chooses its own k, reported under k = its anchor count
   random     k distinct frames drawn at random, anywhere; 5 draws per loop (seeded)

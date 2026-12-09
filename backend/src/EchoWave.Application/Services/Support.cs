@@ -128,17 +128,18 @@ internal static class Loops
     /// When an anchor changes after propagation, the propagated masks of its neighbouring intervals go out of date
     /// (LLD 3.2) until propagation runs again.
     /// </summary>
-    public static async Task MarkOutOfDateAsync(IAppDbContext db, Guid loopId, IReadOnlyList<int> anchors, IEnumerable<int> changedFrames, CancellationToken ct)
+    public static async Task MarkOutOfDateAsync(
+        IAppDbContext db, Guid loopId, int frameCount, IReadOnlyList<int> anchors, IEnumerable<int> changedFrames, CancellationToken ct)
     {
-        if (anchors.Count < 2)
+        if (anchors.Count == 0)
         {
             return;
         }
 
-        var intervals = FrameInterval.BetweenAnchors(anchors);
+        var intervals = FrameInterval.Covering(anchors, frameCount);
         var frames = changedFrames
-            .SelectMany(frame => intervals.Where(i => i.Start == frame || i.End == frame || (i.Start < frame && frame < i.End)))
-            .SelectMany(i => i.InnerFrames)
+            .SelectMany(frame => intervals.Where(i => i.Contains(frame)))
+            .SelectMany(i => i.FramesToFill)
             .ToHashSet();
         if (frames.Count == 0)
         {

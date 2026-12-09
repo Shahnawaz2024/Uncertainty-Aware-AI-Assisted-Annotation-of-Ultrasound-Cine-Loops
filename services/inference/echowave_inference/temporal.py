@@ -1,4 +1,5 @@
-"""Propagate trusted masks through adjacent frames in both directions."""
+"""Propagate trusted masks through adjacent frames: in both directions between trusted frames, and from one side
+before the first trusted frame and after the last one (DECISIONS 36)."""
 
 import cv2
 import numpy as np
@@ -43,6 +44,33 @@ def bidirectional_masks(images: list[Gray], anchors: dict[int, Gray]) -> dict[in
         for index in range(start + 1, end):
             result[index] = forward[index - start], backward[end - index]
     return result
+
+
+def one_sided_masks(images: list[Gray], anchors: dict[int, Gray]) -> dict[int, Mask]:
+    """The frames before the first trusted frame and after the last one, each tracked from that trusted frame only."""
+    indices = sorted(anchors)
+    first, last = indices[0], indices[-1]
+    result: dict[int, Mask] = {}
+    if first > 0:
+        backward = directional_masks(images[first::-1], anchors[first])  # frames first, first - 1, ..., 0
+        for step, mask in enumerate(backward[1:], start=1):
+            result[first - step] = mask
+    if last < len(images) - 1:
+        forward = directional_masks(images[last:], anchors[last])
+        for step, mask in enumerate(forward[1:], start=1):
+            result[last + step] = mask
+    return result
+
+
+def fuse_one_sided(track: Mask, segmentation: Mask) -> tuple[Mask, float]:
+    """A frame tracked from one side: the track (the U-Net mask if the track is lost), largest region only.
+
+    With one track there is no second track to compare, so the agreement A is the Dice overlap of the track and the
+    U-Net mask, measured before the cleanup. On CAMUS this score flagged no fewer bad frames than R = 1 - U while
+    flagging far fewer good ones (DECISIONS, "Where the anchors go")."""
+    area = int(track.sum() + segmentation.sum())
+    agreement = 2 * int((track & segmentation).sum()) / area if area else 0.0
+    return largest_region(track if track.any() else segmentation), agreement
 
 
 def largest_region(mask: Mask) -> Mask:

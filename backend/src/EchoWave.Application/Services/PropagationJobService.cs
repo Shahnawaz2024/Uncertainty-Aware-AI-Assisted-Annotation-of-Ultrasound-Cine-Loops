@@ -1,6 +1,7 @@
 using EchoWave.Application.Abstractions;
 using EchoWave.Application.Propagation;
 using EchoWave.Domain;
+using EchoWave.Domain.Anchors;
 using EchoWave.Domain.Entities;
 using EchoWave.Domain.Propagation;
 using Microsoft.EntityFrameworkCore;
@@ -26,7 +27,7 @@ public sealed class PropagationJobService(IAppDbContext db, IPropagationService 
         var anchors = await db.AnchorFrames.Where(a => a.LoopId == loop.Id).Select(a => a.FrameIndex).OrderBy(f => f).ToListAsync(ct);
         if (anchors.Count == 0)
         {
-            anchors = [0, loop.LastFrame]; // the first and last frames are always anchors
+            anchors = AnchorProposal.Even(loop.FrameCount).ToList(); // the proposal's placement without change scores (DECISIONS 36)
             db.AnchorFrames.AddRange(anchors.Select(frame => new AnchorFrame(loop.Id, frame)));
         }
 
@@ -49,7 +50,7 @@ public sealed class PropagationJobService(IAppDbContext db, IPropagationService 
         }
 
         var now = clock.GetUtcNow();
-        var job = PropagationJob.Queue(loop.Id, JobPurpose.Propagation, FrameInterval.BetweenAnchors(anchors), status.ModelId, actor.Id, active, now);
+        var job = PropagationJob.Queue(loop.Id, JobPurpose.Propagation, FrameInterval.Covering(anchors, loop.FrameCount), status.ModelId, actor.Id, active, now);
         db.PropagationJobs.Add(job);
         Audit.Record(db, now, actor, "PropagationStarted", nameof(PropagationJob), job.Id, loop.Id,
             new { intervals = job.Intervals.Select(i => new[] { i.Start, i.End }), model = status.ModelId, version = status.ModelVersion });

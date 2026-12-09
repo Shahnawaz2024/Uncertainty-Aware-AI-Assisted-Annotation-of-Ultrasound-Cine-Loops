@@ -93,6 +93,7 @@ public sealed class RemotePythonPropagationService(
             {
                 "distance_weighted" => FusionMethod.DistanceWeighted,
                 "bidirectional-optical-flow-unet" => FusionMethod.BidirectionalOpticalFlow,
+                "one-sided-optical-flow-unet" => FusionMethod.OneSidedOpticalFlow,
                 _ => FusionMethod.Independent,
             },
             body.Frames.Select(f => new PropagatedFrame(f.Index, f.Trusted, Convert.FromBase64String(f.MaskPng), f.Area, f.Uncertainty, f.Agreement)).ToList(),
