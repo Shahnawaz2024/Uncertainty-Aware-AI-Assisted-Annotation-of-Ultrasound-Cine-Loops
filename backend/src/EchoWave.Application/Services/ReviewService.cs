@@ -144,7 +144,7 @@ public sealed class ReviewService(
         await using var transaction = await db.BeginTransactionAsync(ct);
         await db.LockLoopAsync(loopId, ct);
         var (loop, task) = await Loops.LoadWithTaskAsync(db, loopId, ct);
-        loop.EnsureReviewableBy(actor, task);
+        loop.EnsureApprovableBy(actor, task);
         var set = await Sets.LoadReviewAsync(db, store, loop, loop.LatestVersion, ct);
         if (set.ActiveJob is not null)
         {
@@ -220,7 +220,7 @@ public sealed class ReviewService(
     }
 
     /// <summary>
-    /// Locks the loop and checks a decision may be made: the task's reviewer, Under review (E02, E09), a propagated
+    /// Locks the loop and checks a decision may be made: the task's Annotator, Under review (E02, E09), a propagated
     /// frame (anchors are trusted already; a wrong anchor is a reason to return the set), and not inside an interval
     /// that is being re-propagated (LLD 8.4).
     /// </summary>

@@ -36,18 +36,7 @@ public partial class MainWindow : Window
     private int _currentFrame = 7;
     private readonly HashSet<int> _anchorFrames = [0, 7, 15, 23];
     private readonly HashSet<int> _annotatedAnchorFrames = [0, 7];
-    private readonly HashSet<int> _reviewedFlaggedFrames = [];
-    private readonly Dictionary<int, string> _flagStatus = new()
-    {
-        [12] = "Reviewing now",
-        [11] = "Corrected by you · verified",
-        [19] = "Awaiting review",
-        [5] = "Awaiting review"
-    };
     private bool _propagationComplete;
-    private bool _submitted;
-    private bool _approved;
-    private bool _repropagationRunning;
     private int _currentFlaggedFrame = 12;
     private InkCanvas? _workspaceInk;
     private InkCanvas? _reviewInk;
@@ -164,8 +153,8 @@ public partial class MainWindow : Window
         "AnnotatorTasks" => "My tasks",
         "Workspace" => "Annotation workspace",
         "QualityCheck" => "Quality check & submit",
-        "ReviewerReviews" => "My reviews",
-        "ReviewFlagged" => "Review flagged frame",
+        "Approvals" => "Approvals",
+        "ReviewFlagged" => "Check flagged frames",
         "Repropagation" => "Re-propagation in progress",
         "Approval" => "Completeness & approval",
         _ => "Prototype"
@@ -220,7 +209,7 @@ public partial class MainWindow : Window
         "AnnotatorTasks" => label == "My tasks",
         "Workspace" => label.Contains("workspace", StringComparison.OrdinalIgnoreCase),
         "QualityCheck" => label.Contains("quality", StringComparison.OrdinalIgnoreCase),
-        "ReviewerReviews" => label == "My reviews",
+        "Approvals" => label == "Approvals",
         "ReviewFlagged" => label.Contains("flagged", StringComparison.OrdinalIgnoreCase),
         "Repropagation" => label.Contains("re-propagation", StringComparison.OrdinalIgnoreCase),
         "Approval" => label.Contains("approval", StringComparison.OrdinalIgnoreCase),
@@ -388,9 +377,8 @@ public partial class MainWindow : Window
 
         foreach (var role in new[]
         {
-            ("Manager", "Datasets & tasks · manager dashboard"),
-            ("Annotator", "My tasks · annotation workspace"),
-            ("Expert reviewer", "My reviews · approval workflow")
+            ("Manager", "Datasets & tasks · approvals · export"),
+            ("Annotator", "My tasks · draw anchors · check the flagged frames")
         })
         {
             var r = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
@@ -399,7 +387,7 @@ public partial class MainWindow : Window
             left.Children.Add(new Border
             {
                 Child = r,
-                BorderBrush = role.Item1 == "Manager" ? Brushes.Black : role.Item1 == "Annotator" ? Brushes.Gray : _orange,
+                BorderBrush = role.Item1 == "Manager" ? Brushes.Black : _green,
                 BorderThickness = new Thickness(4, 0, 0, 0),
                 Padding = new Thickness(12, 0, 0, 0)
             });
@@ -471,11 +459,22 @@ public partial class MainWindow : Window
     private void NavigateHome()
     {
         if (_role == UserRole.Manager) ShowManagerDatasets();
-        else if (_role == UserRole.Annotator) ShowAnnotatorTasks();
-        else ShowReviewerReviews();
+        else ShowAnnotatorTasks();
     }
 
     // ---------- Manager screens ----------
+
+    // The Manager's sidebar, on every Manager screen; extra items (such as the open loop's frames) come before Sign out.
+    private (string label, Action action)[] ManagerNav(params (string label, Action action)[] extra) =>
+    [
+        ("Datasets & tasks", ShowManagerDatasets),
+        ("Approvals", ShowApprovals),
+        ("Annotator accounts", ShowManagerAccounts),
+        ("Model evaluation", ShowEvaluationReport),
+        ("Settings", ShowManagerSettings),
+        .. extra,
+        ("Sign out", SignOut),
+    ];
 
     private async void ShowManagerDatasets()
     {
@@ -515,7 +514,6 @@ public partial class MainWindow : Window
             grid.ItemsSource = tasks.Where(task => dataset is null || task.DatasetId == dataset.Id).Select(task => new TaskRow(
                 task.Name, task.Id.ToString(),
                 peopleById.GetValueOrDefault(task.AnnotatorId)?.DisplayName ?? "Unknown",
-                peopleById.GetValueOrDefault(task.ReviewerId)?.DisplayName ?? "Unknown",
                 $"{task.EffectiveThreshold:0.00} · {(task.ThresholdOverride.HasValue ? "override" : "dataset default")}",
                 task.Status, $"{task.LoopIds.Count} loops")).ToList();
             foreach (var item in datasetSelection)
@@ -543,7 +541,6 @@ public partial class MainWindow : Window
 
         grid.Columns.Add(new DataGridTextColumn { Header = "TASK", Binding = new System.Windows.Data.Binding(nameof(TaskRow.Name)), Width = 2.2 * 120 });
         grid.Columns.Add(new DataGridTextColumn { Header = "ANNOTATOR", Binding = new System.Windows.Data.Binding(nameof(TaskRow.Annotator)), Width = 1.0 * 120 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "REVIEWER", Binding = new System.Windows.Data.Binding(nameof(TaskRow.Reviewer)), Width = 1.0 * 120 });
         grid.Columns.Add(new DataGridTextColumn { Header = "THRESHOLD", Binding = new System.Windows.Data.Binding(nameof(TaskRow.Threshold)), Width = 1.0 * 120 });
         grid.Columns.Add(new DataGridTextColumn { Header = "STATUS", Binding = new System.Windows.Data.Binding(nameof(TaskRow.Status)), Width = 1.2 * 140 });
         grid.Columns.Add(new DataGridTextColumn { Header = "LOOPS", Binding = new System.Windows.Data.Binding(nameof(TaskRow.Progress)), Width = 80 });
@@ -576,12 +573,7 @@ public partial class MainWindow : Window
             }
         }, false, 42));
 
-        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p,
-            ("Datasets & tasks", ShowManagerDatasets),
-            ("Annotator accounts", ShowManagerAccounts),
-            ("Model evaluation", ShowEvaluationReport),
-            ("Settings", ShowManagerSettings),
-            ("Sign out", SignOut)));
+        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p, ManagerNav()));
     }
 
     private async void ShowManagerAccounts()
@@ -608,7 +600,7 @@ public partial class MainWindow : Window
         grid.ItemsSource = people.Select(person => new
         {
             Name = $"{person.DisplayName} ({person.Username})",
-            Role = person.Role == UserRole.ExpertReviewer ? "Expert reviewer" : person.Role.ToString(),
+            Role = person.Role.ToString(),
             Work = "See assigned tasks",
             Status = person.IsSuspended ? "Suspended" : "Active"
         }).ToList();
@@ -638,12 +630,7 @@ public partial class MainWindow : Window
         actions.Margin = new Thickness(0, 14, 0, 0);
         grid.MinHeight = 310;
         p.Children.Add(WithInspector(grid, inspector));
-        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p,
-            ("Datasets & tasks", ShowManagerDatasets),
-            ("Annotator accounts", ShowManagerAccounts),
-            ("Model evaluation", ShowEvaluationReport),
-            ("Settings", ShowManagerSettings),
-            ("Sign out", SignOut)));
+        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p, ManagerNav()));
     }
 
     private async void ShowManagerSettings()
@@ -684,12 +671,7 @@ public partial class MainWindow : Window
         AddTo(grid, Card(dataset), 1);
         p.Children.Add(grid);
         p.Children.Add(Card(Stack(Txt("TASK", 12, true, _muted), Txt("Set a reliability override when creating an annotation task."))));
-        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p,
-            ("Datasets & tasks", ShowManagerDatasets),
-            ("Annotator accounts", ShowManagerAccounts),
-            ("Model evaluation", ShowEvaluationReport),
-            ("Settings", ShowManagerSettings),
-            ("Sign out", SignOut)));
+        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p, ManagerNav()));
     }
 
     private void ShowEvaluationReport()
@@ -939,12 +921,7 @@ public partial class MainWindow : Window
                 Txt("Regenerate: python services/inference/scripts/professor_report.py", 12, false, _muted))));
         }
 
-        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", page,
-            ("Datasets & tasks", ShowManagerDatasets),
-            ("Annotator accounts", ShowManagerAccounts),
-            ("Model evaluation", ShowEvaluationReport),
-            ("Settings", ShowManagerSettings),
-            ("Sign out", SignOut)));
+        SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", page, ManagerNav()));
     }
 
     private DataGrid CalibrationGrid(IReadOnlyList<CalibrationMetric> metrics)
@@ -980,19 +957,18 @@ public partial class MainWindow : Window
             var datasets = await _api.GetDatasetsAsync();
             var users = await _api.GetUsersAsync();
             _currentScreen = "CreateTask";
-            var page = Page("New annotation task", "Choose the cine loops, target structure and assignees.");
+            var page = Page("New annotation task", "Choose the cine loops, the target structure and the Annotator.");
             var fields = new StackPanel();
             var dataset = new ComboBox { ItemsSource = datasets, DisplayMemberPath = nameof(DatasetView.Name), SelectedIndex = 0 };
             var newDataset = new TextBox();
             var task = new TextBox();
             var structure = new ComboBox { ItemsSource = new[] { "LVCavity", "Myocardium", "LeftAtrium" }, SelectedIndex = 0 };
             var annotator = new ComboBox { ItemsSource = users.Where(user => !user.IsSuspended && user.Role == UserRole.Annotator).ToList(), DisplayMemberPath = nameof(UserView.DisplayName), SelectedIndex = 0 };
-            var reviewer = new ComboBox { ItemsSource = users.Where(user => !user.IsSuspended && user.Role == UserRole.ExpertReviewer).ToList(), DisplayMemberPath = nameof(UserView.DisplayName), SelectedIndex = 0 };
             var threshold = new TextBox();
             foreach (var (label, field) in new (string, Control)[]
                      {
                          ("Existing dataset", dataset), ("New dataset name (optional)", newDataset), ("Task name", task),
-                         ("Target structure", structure), ("Annotator", annotator), ("Expert reviewer", reviewer),
+                         ("Target structure", structure), ("Annotator (draws and checks the flagged frames)", annotator),
                          ("Reliability threshold override (optional)", threshold)
                      })
             {
@@ -1032,10 +1008,10 @@ public partial class MainWindow : Window
             create.Click += async (_, _) =>
             {
                 if (task.Text.Trim().Length == 0 || paths.Length == 0 || annotator.SelectedItem is not UserView a
-                    || reviewer.SelectedItem is not UserView r || structure.SelectedItem is not string target
+                    || structure.SelectedItem is not string target
                     || (dataset.SelectedItem is null && string.IsNullOrWhiteSpace(newDataset.Text)))
                 {
-                    progress.Text = "Select a dataset, cine files and both users, then enter a task name.";
+                    progress.Text = "Select a dataset, cine files and an Annotator, then enter a task name.";
                     return;
                 }
                 double? cutoff = null;
@@ -1060,7 +1036,7 @@ public partial class MainWindow : Window
                         progress.Text = $"Uploading {Path.GetFileName(path)}";
                         uploaded[path] = (await _api.UploadLoopAsync(targetDataset.Value, path)).Id;
                     }
-                    await _api.CreateTaskAsync(targetDataset.Value, task.Text.Trim(), target, a.Id, r.Id, cutoff, uploaded.Values.ToArray());
+                    await _api.CreateTaskAsync(targetDataset.Value, task.Text.Trim(), target, a.Id, cutoff, uploaded.Values.ToArray());
                     ShowManagerDatasets();
                 }
                 catch (Exception error) when (error is ApiException or HttpRequestException or IOException or TaskCanceledException or InvalidOperationException)
@@ -1076,61 +1052,9 @@ public partial class MainWindow : Window
             inspector.Children.Add(create);
             inspector.Children.Add(Btn("Cancel", ShowManagerDatasets));
             page.Children.Add(WithInspector(Card(fields), inspector, 290));
-            SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", page,
-                ("Datasets & tasks", ShowManagerDatasets), ("Sign out", SignOut)));
+            SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", page, ManagerNav()));
         }
         catch (Exception error) when (error is ApiException or HttpRequestException) { ShowApiError(error); }
-    }
-
-    private void ShowCreateTaskLegacy()
-    {
-        _currentScreen = "CreateTask";
-        var p = Page("New annotation task", "Cardiac A4C · 22 loops available");
-        p.Children.Add(Txt("1 · CINE LOOPS", 12, true, _muted));
-        var loops = new StackPanel();
-        foreach (var i in Enumerable.Range(1, 4))
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
-            row.Children.Add(new CheckBox { IsChecked = true, Margin = new Thickness(0, 0, 10, 0) });
-            row.Children.Add(Txt($"loop_{i:000}    patient00{12 + i}.mpg", 13));
-            row.Children.Add(Txt(i == 3 ? "20 frames · 3 anchors proposed" : "24 frames · 4 anchors proposed", 12, false, _muted));
-            loops.Children.Add(row);
-        }
-        p.Children.Add(Card(loops));
-
-        var form = GridWithColumns(1, 1);
-        var annotation = new StackPanel();
-        annotation.Children.Add(Txt("2 · ANNOTATION TYPE", 12, true, _muted));
-        annotation.Children.Add(new RadioButton { Content = "Segmentation mask — region boundary, filled", IsChecked = true, Margin = new Thickness(0, 8, 0, 8) });
-        annotation.Children.Add(new RadioButton { Content = "ROI box — coarse localisation only", Margin = new Thickness(0, 8, 0, 8) });
-        var threshold = new StackPanel();
-        threshold.Children.Add(Txt("2 · RELIABILITY THRESHOLD", 12, true, _muted));
-        threshold.Children.Add(new RadioButton { Content = "Use the dataset default     0.80", IsChecked = true, Margin = new Thickness(0, 8, 0, 8) });
-        threshold.Children.Add(new RadioButton { Content = "Override for this task", Margin = new Thickness(0, 8, 0, 8) });
-        threshold.Children.Add(new TextBox { Text = "0.80", Width = 90, Height = 34 });
-        AddTo(form, Card(annotation), 0);
-        AddTo(form, Card(threshold), 1);
-        p.Children.Add(form);
-
-        p.Children.Add(Txt("3 · ASSIGNMENT", 12, true, _muted));
-        var assigns = new UniformGrid { Columns = 3 };
-        assigns.Children.Add(new ComboBox { ItemsSource = new[] { "L. Fatima", "R. Haque", "S. Islam" }, SelectedIndex = 0, Height = 36 });
-        assigns.Children.Add(new ComboBox { ItemsSource = new[] { "N. More", "A. Rahman" }, SelectedIndex = 0, Height = 36 });
-        assigns.Children.Add(new DatePicker { SelectedDate = DateTime.Today.AddDays(14), Height = 36 });
-        p.Children.Add(assigns);
-        p.Children.Add(new Border { Height = 18, Background = Brushes.Transparent });
-        p.Children.Add(Btn("Create and assign", () =>
-        {
-            DemoData.Tasks.Add(new TaskRow("New task — segmentation mask", "task_new", "L. Fatima", "N. More", "0.80", "In progress", "0 of 4 loops approved"));
-            MessageBox.Show("Task created and assigned to L. Fatima.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-            ShowManagerDatasets();
-        }, true));
-        SetContent(Shell("A. Karim", "Manager", p,
-            ("Datasets & tasks", ShowManagerDatasets),
-            ("Annotator accounts", ShowManagerAccounts),
-            ("Model evaluation", ShowEvaluationReport),
-            ("Settings", ShowManagerSettings),
-            ("Sign out", SignOut)));
     }
 
     // ---------- Annotator screens ----------
@@ -1168,7 +1092,8 @@ public partial class MainWindow : Window
                 // Open the first loop the annotator can still work on; a submitted or approved loop is only viewed.
                 var nextLoop = taskLoops.FirstOrDefault(loop => AnnotatorCanEdit(loop.Status));
                 var openLoop = nextLoop ?? taskLoops[0];
-                card.Children.Add(Btn(nextLoop is null ? $"View {openLoop.Name} (read-only)" : $"Open {openLoop.Name}",
+                card.Children.Add(Btn(nextLoop is not null ? $"Open {openLoop.Name}"
+                        : openLoop.Status == "UnderReview" ? $"Check flagged frames of {openLoop.Name}" : $"View {openLoop.Name} (read-only)",
                     () => OpenAnnotatorLoop(task, openLoop), nextLoop is not null));
             }
             cards.Children.Add(Card(card));
@@ -1186,7 +1111,7 @@ public partial class MainWindow : Window
                 $"{item.Loop.Anchors.Count} anchors · {item.Loop.FrameCount} frames",
                 item.Loop.LatestVersion > 0 ? $"v{item.Loop.LatestVersion}" : "working",
                 item.Loop.Status,
-                item.Loop.Status is "Approved" or "UnderReview" ? "View" : "Open"))
+                item.Loop.Status switch { "Approved" => "View", "UnderReview" => "Check flags", _ => "Open" }))
             .ToList();
 
         var grid = BasicGrid();
@@ -1220,7 +1145,8 @@ public partial class MainWindow : Window
             returnReason.Text = "";
             open.Content = row?.Status switch
             {
-                "UnderReview" or "Approved" => "View cine loop",
+                "UnderReview" => "Check flagged frames",
+                "Approved" => "View cine loop",
                 "ReturnedForCorrection" => "Open for correction",
                 _ => "Open cine loop"
             };
@@ -1229,7 +1155,7 @@ public partial class MainWindow : Window
             {
                 var latest = (await _api.GetReturnsAsync(row.Id)).OrderByDescending(item => item.Version).FirstOrDefault();
                 if (Equals(grid.SelectedItem, row) && latest is not null)
-                    returnReason.Text = $"Reviewer’s return reason\n{latest.Reason}";
+                    returnReason.Text = $"Manager’s return reason\n{latest.Reason}";
             }
             catch (Exception error) when (error is ApiException or HttpRequestException)
             {
@@ -1244,15 +1170,17 @@ public partial class MainWindow : Window
             ("My tasks", ShowAnnotatorTasks),
             ("Open annotation workspace", ShowWorkspace),
             ("Quality check & submit", ShowQualityCheck),
+            ("Check flagged frames", OpenCheckFlagged),
             ("Sign out", SignOut)));
     }
 
-    // Not started and returned loops are opened (they become In progress); In progress is edited directly.
-    private static bool AnnotatorCanEdit(string status) => status is "NotStarted" or "InProgress" or "ReturnedForCorrection";
+    // Not started and returned loops are opened (they become In progress); In progress is edited directly; a submitted
+    // loop waits for its flagged frames to be checked.
+    private static bool AnnotatorCanEdit(string status) => status is "NotStarted" or "InProgress" or "ReturnedForCorrection" or "UnderReview";
 
     private static string ReadOnlyReason(string status) => status switch
     {
-        "UnderReview" => "Read-only: this loop was submitted and is with the Expert Reviewer. You can edit it again if the reviewer returns it.",
+        "UnderReview" => "Read-only: this loop was submitted. Check its flagged frames under \"Check flagged frames\"; the Manager then approves it or returns it to you.",
         "Approved" => "Read-only: this loop is approved and locked.",
         _ => $"Read-only: a loop can be edited only while it is in progress (it is {status}).",
     };
@@ -1265,6 +1193,11 @@ public partial class MainWindow : Window
             _currentLoop = loop.Status is "NotStarted" or "ReturnedForCorrection"
                 ? await _api.OpenLoopAsync(loop.Id)
                 : loop;
+            if (_currentLoop.Status == "UnderReview")
+            {
+                OpenCheckFlagged();
+                return;
+            }
             // Opening a loop for the first time saves the AI's proposed anchors (DECISIONS 36). An older loop in progress
             // without anchors asks for the proposal here.
             if (_currentLoop.Status == "InProgress" && _currentLoop.Anchors.Count < 2)
@@ -1476,7 +1409,7 @@ public partial class MainWindow : Window
         side.Children.Add(Txt($"ANCHOR FRAMES · {_anchorFrames.Count}", 13, true, _muted));
         if (_currentLoop.Status == "InProgress")
         {
-            side.Children.Add(Txt("The AI placed these anchors so they split the video's motion into equal parts. Add or remove any (at least 2). Frames before the first and after the last anchor are filled in from one side.", 11, false, _muted));
+            side.Children.Add(Txt("The AI chose the fewest anchors that keep every frame close, in heart motion, to the anchor it is filled in from. Add or remove any (at least 2). Frames before the first and after the last anchor are filled in from one side.", 11, false, _muted));
             side.Children.Add(Btn("Use the AI's anchors again", SuggestAnchors));
         }
         foreach (var frame in _anchorFrames.OrderBy(x => x))
@@ -1819,7 +1752,7 @@ public partial class MainWindow : Window
             var frames = new FrameProgress(this, _currentLoop.FrameCount, _currentLoop.Anchors, null, onDark: false);
             wait.Children.Add(Card(frames.View));
             SetContent(Shell(_currentUser?.DisplayName ?? "Annotator", "Annotator", wait,
-                ("My tasks", ShowAnnotatorTasks), ("Open annotation workspace", ShowWorkspace), ("Quality check & submit", ShowQualityCheck), ("Sign out", SignOut)));
+                ("My tasks", ShowAnnotatorTasks), ("Open annotation workspace", ShowWorkspace), ("Quality check & submit", ShowQualityCheck), ("Check flagged frames", OpenCheckFlagged), ("Sign out", SignOut)));
             frames.Update(job);
 
             while (job.Status is "Queued" or "Running")
@@ -1875,7 +1808,7 @@ public partial class MainWindow : Window
             : $"Working version - {masks} of {_currentLoop.FrameCount} frames currently carry an annotation");
         var cards = new UniformGrid { Columns = 4 };
         cards.Children.Add(Card(Stack(Txt(threshold.ToString("0.00"), 28), Txt("Threshold", 12, false, _muted), Txt(_currentTask.ThresholdOverride is null ? "dataset default" : "task override", 12, false, _muted))));
-        cards.Children.Add(Card(Stack(Txt(flaggedFrames.Count.ToString(), 28, false, _orange), Txt("Flagged", 12, false, _orange), Txt("requires reviewer attention", 12, false, _muted))));
+        cards.Children.Add(Card(Stack(Txt(flaggedFrames.Count.ToString(), 28, false, _orange), Txt("Flagged", 12, false, _orange), Txt("you check them after submitting", 12, false, _muted))));
         cards.Children.Add(Card(Stack(Txt(scored.Count(frame => frame.Result?.IsFlagged == false).ToString(), 28), Txt("Not flagged", 12, false, _muted), Txt("among scored propagated frames", 12, false, _muted))));
         cards.Children.Add(Card(Stack(Txt(mean?.ToString("0.00") ?? "N/A", 28), Txt("Mean reliability", 12, false, _muted), Txt("available propagated scores only", 12, false, _muted))));
         p.Children.Add(cards);
@@ -1897,8 +1830,9 @@ public partial class MainWindow : Window
             Txt("WHAT SUBMITTING DOES", 13, true),
             Txt($"1   All {_currentLoop.FrameCount} frames are submitted - not just the {flaggedFrames.Count} flagged frames - with their stored score and origin.", 12),
             Txt($"2   An immutable submitted version v{_currentLoop.LatestVersion + 1} is written.", 12),
-            Txt("3   The loop becomes Under review. You lose write access until a reviewer returns it to you.", 12),
-            Txt("4   Reliability is not Dice. It is a triage score used to decide which propagated frames need individual review.", 12)
+            Txt("3   You then check only the flagged frames: accept, correct or reject each one. Anchors and the working set are locked.", 12),
+            Txt("4   The Manager approves the loop once every flagged frame has a decision, or returns it to you with a reason.", 12),
+            Txt("5   Reliability is not Dice. It is a triage score that decides which propagated frames need a look.", 12)
         )), 0);
 
         var flagged = new StackPanel { Margin = new Thickness(14, 0, 0, 0) };
@@ -1918,7 +1852,7 @@ public partial class MainWindow : Window
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         bottom.Children.Add(Btn("Save and close", ShowWorkspace));
         bottom.Children.Add(new Border { Width = 10 });
-        var submit = Btn("Submit annotation set for review", SubmitCurrentLoop, true, 46);
+        var submit = Btn("Submit and check the flagged frames", SubmitCurrentLoop, true, 46);
         submit.IsEnabled = completeness.CanSubmit;
         foreach (var check in completeness.Checks.Where(check => check.Status == "Failed"))
             p.Children.Add(Txt(check.Message, 12, false, _orange));
@@ -1929,6 +1863,7 @@ public partial class MainWindow : Window
             ("My tasks", ShowAnnotatorTasks),
             ("Open annotation workspace", ShowWorkspace),
             ("Quality check & submit", ShowQualityCheck),
+            ("Check flagged frames", OpenCheckFlagged),
             ("Sign out", SignOut)));
     }
 
@@ -1938,9 +1873,9 @@ public partial class MainWindow : Window
         try
         {
             var version = await _api.SubmitAsync(_currentLoop.Id);
-            _submitted = true;
-            MessageBox.Show($"Annotation set submitted as immutable v{version.Number}. It is now read-only until review.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-            ShowAnnotatorTasks();
+            MessageBox.Show($"Submitted as version {version.Number}, which can no longer change. Now check the flagged frames.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
+            _currentLoop = await _api.GetLoopAsync(_currentLoop.Id);
+            OpenCheckFlagged();
         }
         catch (Exception error) when (error is ApiException or HttpRequestException)
         {
@@ -1948,11 +1883,26 @@ public partial class MainWindow : Window
         }
     }
 
-    // ---------- Reviewer screens ----------
+    // ---------- Checking flagged frames (Annotator) and approvals (Manager), DECISIONS 37 ----------
 
-    private async void ShowReviewerReviewsLive()
+    // The Annotator checks the flagged frames of the current loop once it is submitted.
+    private void OpenCheckFlagged()
     {
-        _currentScreen = "ReviewerReviews";
+        if (_currentLoop is null || _currentTask is null || _currentLoop.Status != "UnderReview")
+        {
+            MessageBox.Show("Submit a loop first: its flagged frames are checked after submitting. Choose the loop in My tasks.",
+                "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        _reviewFrameFilter = "Flagged";
+        _currentFlaggedFrame = 0;
+        ShowReviewerFrameBrowser();
+    }
+
+    private async void ShowApprovals()
+    {
+        _currentScreen = "Approvals";
         try
         {
             var tasks = await _api.GetTasksAsync();
@@ -1964,7 +1914,7 @@ public partial class MainWindow : Window
                     var loop = await _api.GetLoopAsync(loopId);
                     var frames = await _api.GetFramesAsync(loopId);
                     var flagged = frames.Count(frame => frame.Result?.IsFlagged == true);
-                    var progress = loop.Status == "UnderReview" ? "Open review" : "Browse only";
+                    var progress = loop.Status == "UnderReview" ? "Checking" : "Browse only";
                     var reviewState = loop.Status switch
                     {
                         "ReturnedForCorrection" => "Returned",
@@ -1974,9 +1924,8 @@ public partial class MainWindow : Window
                     if (loop.Status == "UnderReview")
                     {
                         var queue = await _api.GetReviewQueueAsync(loopId);
-                        progress = $"{queue.Reviewed} of {queue.ToReview} reviewed";
-                        reviewState = queue.ActiveJob is not null ? "In review" :
-                            queue.Pending.Count == 0 ? "Ready for approval" : queue.Reviewed == 0 ? "Awaiting review" : "In review";
+                        progress = $"{queue.Reviewed} of {queue.ToReview} flagged frames decided";
+                        reviewState = queue.ActiveJob is null && queue.Pending.Count == 0 ? "Ready for approval" : "Annotator checking";
                     }
 
                     rows.Add(new ReviewerLoopRow(loop.Id, task.Id, task.Name, loop.Name,
@@ -1985,18 +1934,18 @@ public partial class MainWindow : Window
                 }
             }
 
-            var p = Page("My reviews", $"{tasks.Count} assigned tasks - {rows.Count} cine loops loaded from the backend");
+            var p = Page("Approvals", $"{rows.Count} cine loops in {tasks.Count} tasks. The Annotator checks the flagged frames; you approve or return the loop.");
             var grid = BasicGrid();
             grid.Columns.Add(new DataGridTextColumn { Header = "TASK", Binding = new System.Windows.Data.Binding("Task"), Width = 210 });
             grid.Columns.Add(new DataGridTextColumn { Header = "CASE", Binding = new System.Windows.Data.Binding("Case"), Width = 150 });
             grid.Columns.Add(new DataGridTextColumn { Header = "VERSION", Binding = new System.Windows.Data.Binding("Version"), Width = 90 });
             grid.Columns.Add(new DataGridTextColumn { Header = "FLAGGED", Binding = new System.Windows.Data.Binding("Flagged"), Width = 90 });
-            grid.Columns.Add(new DataGridTextColumn { Header = "REVIEW PROGRESS", Binding = new System.Windows.Data.Binding("Progress"), Width = 180 });
+            grid.Columns.Add(new DataGridTextColumn { Header = "FLAGGED FRAMES CHECKED", Binding = new System.Windows.Data.Binding("Progress"), Width = 180 });
             grid.Columns.Add(new DataGridTextColumn { Header = "STATUS", Binding = new System.Windows.Data.Binding("Status"), Width = 150 });
-            var states = new[] { "All", "Awaiting review", "In review", "Ready for approval", "Returned", "Approved", "Not submitted" };
+            var states = new[] { "All", "Ready for approval", "Annotator checking", "Returned", "Approved", "Not submitted" };
             var filters = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
             var chips = new List<Button>();
-            var overview = Stack(Txt("REVIEW QUEUE", 11, true, _muted));
+            var overview = Stack(Txt("APPROVAL QUEUE", 11, true, _muted));
             void Filter(string state)
             {
                 grid.ItemsSource = rows.Where(row => state == "All" || row.Status == state).ToList();
@@ -2028,17 +1977,14 @@ public partial class MainWindow : Window
             {
                 var selected = grid.SelectedItem as ReviewerLoopRow;
                 open.IsEnabled = selected is not null;
-                open.Content = selected?.Status == "Ready for approval" ? "Check completeness" : "Open selected loop";
+                open.Content = selected?.Status == "Ready for approval" ? "Completeness and approval" : "View frames";
             };
             overview.Children.Add(open);
             p.Children.Add(WithInspector(grid, overview, 224));
             if (rows.Count == 0)
-                p.Children.Add(Card(Txt("No loops are assigned to this reviewer.", 13, false, _muted)));
+                p.Children.Add(Card(Txt("No cine loops are assigned yet.", 13, false, _muted)));
 
-            SetContent(Shell(_currentUser?.DisplayName ?? "Expert Reviewer", "Expert Reviewer", p,
-                ("My reviews", ShowReviewerReviews),
-                ("Open frame browser", ShowReviewFlagged),
-                ("Sign out", SignOut)));
+            SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", p, ManagerNav()));
         }
         catch (Exception error) when (error is ApiException or HttpRequestException)
         {
@@ -2060,7 +2006,7 @@ public partial class MainWindow : Window
             _currentLoop = await _api.GetLoopAsync(row.LoopId);
             _reviewFrameFilter = _currentLoop.Status == "UnderReview" ? "Flagged" : "All";
             _currentFlaggedFrame = 0;
-            if (row.Status == "Ready for approval" && _currentLoop.Status == "UnderReview") ShowLiveApproval();
+            if (_currentLoop.Status is "UnderReview" or "Approved" && (row.Status == "Ready for approval" || _currentLoop.Status == "Approved")) ShowLiveApproval();
             else ShowReviewerFrameBrowser();
         }
         catch (Exception error) when (error is ApiException or HttpRequestException or InvalidOperationException)
@@ -2073,8 +2019,8 @@ public partial class MainWindow : Window
     {
         if (_currentLoop is null || _currentTask is null)
         {
-            MessageBox.Show("Choose a loop from My reviews first.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-            ShowReviewerReviewsLive();
+            MessageBox.Show("Choose a cine loop first.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
+            NavigateHome();
             return;
         }
 
@@ -2136,7 +2082,8 @@ public partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(64) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        AddTo(root, Header(_currentUser?.DisplayName ?? "Expert Reviewer", "Expert Reviewer"), 0, 0);
+        var isManager = _role == UserRole.Manager;
+        AddTo(root, Header(_currentUser?.DisplayName ?? _role.ToString(), _role.ToString()), 0, 0);
 
         var info = new Grid { Margin = new Thickness(18, 8, 18, 8) };
         info.ColumnDefinitions.Add(new ColumnDefinition());
@@ -2148,7 +2095,7 @@ public partial class MainWindow : Window
         progress.VerticalAlignment = VerticalAlignment.Center;
         progress.Margin = new Thickness(0, 0, 14, 0);
         reviewActions.Children.Add(progress);
-        var backToReviews = Btn("Back to My reviews", ShowReviewerReviews, false, 36);
+        var backToReviews = isManager ? Btn("Back to Approvals", ShowApprovals, false, 36) : Btn("Back to My tasks", ShowAnnotatorTasks, false, 36);
         backToReviews.Margin = new Thickness(0, 0, 8, 0);
         reviewActions.Children.Add(backToReviews);
         var signOut = Btn("Sign out", SignOut, false, 36);
@@ -2195,7 +2142,7 @@ public partial class MainWindow : Window
         canvas.Children.Add(new Image { Source = ImageFromPng(imagePng), Stretch = Stretch.Uniform, Margin = new Thickness(12), IsHitTestVisible = false });
         if (_reviewLoadedMaskPng is not null)
             canvas.Children.Add(new Image { Source = MaskOverlayFromPng(_reviewLoadedMaskPng), Stretch = Stretch.Uniform, Margin = new Thickness(12), IsHitTestVisible = false });
-        var canCorrect = _currentLoop.Status == "UnderReview" && !selected.IsAnchor && activeJob is null;
+        var canCorrect = !isManager && _currentLoop.Status == "UnderReview" && !selected.IsAnchor && activeJob is null;
         _reviewInk = new InkCanvas
         {
             Background = Brushes.Transparent,
@@ -2245,7 +2192,7 @@ public partial class MainWindow : Window
         details.Children.Add(Txt($"Revision                               {selected.RevisionNo}", 13));
         details.Children.Add(Txt($"Decision                               {selected.Decision ?? "None"}", 13));
         if (!selected.IsFlagged)
-            details.Children.Add(Card(Txt("This frame passed the threshold. It can now be browsed, and the expert may still draw and save a correction if an error is visible.", 12, false, _muted), 12));
+            details.Children.Add(Card(Txt(isManager ? "This frame passed the threshold." : "This frame passed the threshold. If you still see an error, draw and save a correction.", 12, false, _muted), 12));
 
         var position = visible.ToList().FindIndex(frame => frame.Index == selected.Index);
         var navigation = new UniformGrid { Columns = 2, Margin = new Thickness(0, 12, 0, 18) };
@@ -2257,25 +2204,32 @@ public partial class MainWindow : Window
         navigation.Children.Add(next);
         details.Children.Add(navigation);
 
-        var save = Btn("Save expert correction", SaveReviewerCorrectionLive, true, 44);
+        var save = Btn("Save correction", SaveReviewerCorrectionLive, true, 44);
         save.IsEnabled = canCorrect;
         var accept = Btn("Accept propagated frame", AcceptCurrentFlagLive, false, 40);
         accept.IsEnabled = canCorrect && _reviewQueue.Pending.Any(frame => frame.Index == selected.Index);
         var reject = Btn("Reject and re-propagate", RejectCurrentFlagLive, false, 40);
         reject.IsEnabled = canCorrect && !selected.IsTrusted;
         reject.Foreground = _orange;
-        details.Children.Add(save);
+        if (!isManager) details.Children.Add(save);
         if (canCorrect && _reviewLoadedMaskPng is not null)
             details.Children.Add(Btn("Remove painted area from mask", () => SaveReviewerCorrectionLive(remove: true), false, 40));
-        details.Children.Add(new Border { Height = 8, Background = Brushes.Transparent });
-        details.Children.Add(accept);
-        details.Children.Add(new Border { Height = 8, Background = Brushes.Transparent });
-        details.Children.Add(reject);
-        if (_currentLoop.Status == "UnderReview")
+        if (!isManager)
+        {
+            details.Children.Add(new Border { Height = 8, Background = Brushes.Transparent });
+            details.Children.Add(accept);
+            details.Children.Add(new Border { Height = 8, Background = Brushes.Transparent });
+            details.Children.Add(reject);
+        }
+        if (_currentLoop.Status == "UnderReview" && isManager)
         {
             var approve = Btn("Completeness and approval", ShowLiveApproval, false, 42);
             approve.IsEnabled = activeJob is null;
             details.Children.Add(approve);
+        }
+        else if (_currentLoop.Status == "UnderReview" && _reviewQueue.Pending.Count == 0 && activeJob is null)
+        {
+            details.Children.Add(Card(Txt("Every flagged frame has a decision. The loop now waits for the Manager to approve it or return it to you.", 12, false, _green), 12));
         }
         if (activeJob is not null)
         {
@@ -2316,7 +2270,7 @@ public partial class MainWindow : Window
             var drawn = RenderMaskPng(_reviewInk, _currentLoop.Width, _currentLoop.Height);
             var png = _reviewLoadedMaskPng is null ? drawn : MergeBinaryMasks(_reviewLoadedMaskPng, drawn, _currentLoop.Width, _currentLoop.Height, remove);
             var decision = await _api.CorrectFrameAsync(_currentLoop.Id, _currentFlaggedFrame, png);
-            MessageBox.Show($"Frame {decision.FrameIndex:00} was saved as an expert correction.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show($"Frame {decision.FrameIndex:00} was saved as a correction.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
             await MoveToNextUnreviewedFlagLive();
         }
         catch (Exception error) when (error is ApiException or HttpRequestException or InvalidOperationException)
@@ -2392,7 +2346,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            MessageBox.Show("All flagged frames have reviewer decisions. Normal and All browsing are still available.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Every flagged frame has a decision. The Manager can now approve the loop. You can still browse the other frames.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
             _reviewFrameFilter = "All";
         }
         ShowReviewerFrameBrowser();
@@ -2422,15 +2376,27 @@ public partial class MainWindow : Window
                 try
                 {
                     var version = await _api.ApproveAsync(loop.Id);
-                    MessageBox.Show($"Approved version {version.Number}. A manager can now export it.", "EchoWave");
+                    MessageBox.Show($"Approved as version {version.Number}. You can export it now.", "EchoWave");
                     ShowLiveApproval();
                 }
                 catch (Exception error) when (error is ApiException or HttpRequestException) { ShowApiError(error); }
             }, true);
             approve.IsEnabled = result.CanApprove;
             var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-            var export = Btn("Export set");
-            export.IsEnabled = false;
+            var export = Btn("Export this loop", async () =>
+            {
+                try
+                {
+                    var dialog = new Microsoft.Win32.SaveFileDialog { FileName = $"{loop.Name}-approved.zip", Filter = "ZIP archive|*.zip" };
+                    if (dialog.ShowDialog(this) != true) return;
+                    var job = await _api.CreateExportAsync([loop.Id]);
+                    if (job.Status != "Succeeded") throw new InvalidOperationException(job.Error ?? "Export failed.");
+                    await File.WriteAllBytesAsync(dialog.FileName, await _api.DownloadExportAsync(job.Id));
+                    MessageBox.Show($"Exported {loop.Name}.", "EchoWave");
+                }
+                catch (Exception error) when (error is ApiException or HttpRequestException or IOException or InvalidOperationException) { ShowApiError(error); }
+            });
+            export.IsEnabled = result.Status == "Approved";
             export.Margin = new Thickness(0, 0, 8, 0);
             actions.Children.Add(export);
             if (result.Status == "UnderReview")
@@ -2443,7 +2409,7 @@ public partial class MainWindow : Window
                     try
                     {
                         await _api.ReturnAsync(loop.Id, reason.Text.Trim());
-                        ShowReviewerReviewsLive();
+                        ShowApprovals();
                     }
                     catch (Exception error) when (error is ApiException or HttpRequestException) { ShowApiError(error); }
                 });
@@ -2454,347 +2420,11 @@ public partial class MainWindow : Window
             }
             actions.Children.Add(approve);
             page.Children.Add(actions);
-            page.Children.Add(Txt(result.Status == "Approved" ? "A manager can export this approved set." :
-                "A manager can export this set after approval.", 12, color: _muted));
-            SetContent(Shell(_currentUser?.DisplayName ?? "Expert Reviewer", "Expert Reviewer", page,
-                ("My reviews", ShowReviewerReviewsLive), ("Back to frames", ShowReviewerFrameBrowser), ("Sign out", SignOut)));
+            page.Children.Add(Txt(result.Status == "Approved" ? "Approved and locked: it can be exported." :
+                "Approve when every check has passed: the Annotator must have decided every flagged frame.", 12, color: _muted));
+            SetContent(Shell(_currentUser?.DisplayName ?? "Manager", "Manager", page, ManagerNav(("Frames of this loop", ShowReviewerFrameBrowser))));
         }
         catch (Exception error) when (error is ApiException or HttpRequestException) { ShowApiError(error); }
-    }
-
-    private void ShowReviewerReviews() => ShowReviewerReviewsLive();
-
-    private void ShowReviewerReviewsLegacy()
-    {
-        _currentScreen = "ReviewerReviews";
-        var p = Page("My reviews", "2 tasks · 6 submitted cine loops");
-        var filters = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
-        foreach (var x in new[] { "All 6", "Awaiting review 2", "In review 1", "Ready for approval 1", "Returned 1", "Approved 1" })
-        {
-            var b = Btn(x, () => MessageBox.Show($"Filter '{x}' selected. Demo data is displayed for the prototype."), x == "All 6", 34);
-            b.Margin = new Thickness(0, 0, 8, 0);
-            filters.Children.Add(b);
-        }
-        p.Children.Add(filters);
-
-        var grid = BasicGrid();
-        grid.Columns.Add(new DataGridTextColumn { Header = "CASE", Binding = new System.Windows.Data.Binding("Case"), Width = 1.4 * 130 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "SUBMITTED", Binding = new System.Windows.Data.Binding("Submitted"), Width = 1.2 * 130 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "VERSION", Binding = new System.Windows.Data.Binding("Version"), Width = .8 * 100 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "FLAGGED", Binding = new System.Windows.Data.Binding("Flagged"), Width = .8 * 100 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "REVIEW PROGRESS", Binding = new System.Windows.Data.Binding("Progress"), Width = 1.8 * 150 });
-        grid.Columns.Add(new DataGridTextColumn { Header = "STATUS", Binding = new System.Windows.Data.Binding("Status"), Width = 1.6 * 140 });
-        grid.ItemsSource = new[]
-        {
-            new { Case="loop_002", Submitted="18 Oct, 14:20", Version="v1", Flagged="5", Progress="returned", Status="Returned for correction" },
-            new { Case="loop_009", Submitted="19 Oct, 10:05", Version="v2", Flagged="1", Progress="1 of 1 reviewed", Status="Approved" },
-            new { Case="loop_001", Submitted="19 Oct, 16:48", Version="v1", Flagged="2", Progress="2 of 2 reviewed", Status="Ready for approval" },
-            new { Case="loop_007", Submitted="20 Oct, 17:02", Version="v1", Flagged="0", Progress="nothing to inspect", Status="Awaiting review" },
-            new { Case="loop_003", Submitted="21 Oct, 09:40", Version="v1", Flagged="3", Progress="0 of 3 reviewed", Status="Awaiting review" },
-            new { Case="loop_004", Submitted="21 Oct, 11:12", Version="v1", Flagged="4", Progress=$"{Math.Min(_reviewedFlaggedFrames.Count, 4)} of 4 reviewed", Status=_approved ? "Approved" : _submitted ? "In review · you" : "Awaiting review" }
-        };
-        grid.MouseDoubleClick += (_, _) => ShowReviewFlagged();
-        p.Children.Add(grid);
-        p.Children.Add(new Border { Height = 20, Background = Brushes.Transparent });
-        p.Children.Add(Btn("Continue loop_004", ShowReviewFlagged, true, 44));
-
-        SetContent(Shell("N. More", "Expert Reviewer", p,
-            ("My reviews", ShowReviewerReviews),
-            ("Review flagged frame", ShowReviewFlagged),
-            ("Re-propagation in progress", ShowRepropagation),
-            ("Completeness & approval", ShowApproval),
-            ("Sign out", SignOut)));
-    }
-
-    private void ShowReviewFlagged() => ShowReviewerFrameBrowser();
-
-    private void ShowReviewFlaggedLegacy()
-    {
-        _currentScreen = "ReviewFlagged";
-        var root = new Grid { Background = Brushes.White };
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(60) });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        AddTo(root, Header("N. More", "Expert Reviewer"), 0, 0);
-        var info = new Grid { Margin = new Thickness(18, 8, 18, 8) };
-        info.ColumnDefinitions.Add(new ColumnDefinition());
-        info.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        AddTo(info, Stack(
-            Txt("loop_004 · submitted v1 by L. Fatima", 16, true),
-            Txt("task_01 · 24 frames · threshold 0.80 · under review", 12, false, _muted)
-        ), 0);
-        AddTo(info, Txt($"Flagged frames reviewed   {_reviewedFlaggedFrames.Count} / 4", 13, true), 1);
-        AddTo(root, new Border { Child = info, BorderBrush = _border, BorderThickness = new Thickness(0, 0, 0, 1) }, 0, 1);
-
-        var main = new Grid();
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(310) });
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
-
-        var list = new StackPanel();
-        list.Children.Add(Txt("SHOWING", 12, true, _muted));
-        var toggle = new UniformGrid { Columns = 2, Margin = new Thickness(0, 8, 0, 10) };
-        toggle.Children.Add(Btn("Flagged 4", null, true, 36));
-        toggle.Children.Add(Btn("All 24", () => MessageBox.Show("All-frame browsing is available in the full backend-connected version."), false, 36));
-        list.Children.Add(toggle);
-        foreach (var f in DemoData.FlaggedFrames)
-        {
-            var selected = f.Frame == _currentFlaggedFrame;
-            var b = Btn($"frame {f.Frame:00}     {f.Reliability:0.00}\n{_flagStatus[f.Frame]}", () =>
-            {
-                _currentFlaggedFrame = f.Frame;
-                ShowReviewFlagged();
-            }, selected, 62);
-            b.HorizontalContentAlignment = HorizontalAlignment.Left;
-            b.Margin = new Thickness(0, 2, 0, 2);
-            list.Children.Add(b);
-        }
-        list.Children.Add(new Border { Height = 16, Background = Brushes.Transparent });
-        list.Children.Add(Txt("The other 20 frames were accepted as propagated and are not queued.", 11, false, _muted));
-        AddTo(main, new Border { Child = new ScrollViewer { Content = list }, BorderBrush = _border, BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(20) }, 0);
-
-        var canvas = new Grid { Background = _dark };
-        canvas.Children.Add(new Image { Source = CreateDemoUltrasound(), Stretch = Stretch.Uniform, Margin = new Thickness(50) });
-        var correctionInk = new InkCanvas
-        {
-            Background = Brushes.Transparent,
-            EditingMode = InkCanvasEditingMode.Ink,
-            DefaultDrawingAttributes = new DrawingAttributes { Color = Color.FromRgb(117, 226, 193), Width = 3, Height = 3, IgnorePressure = true }
-        };
-        _reviewInk = correctionInk;
-        canvas.Children.Add(correctionInk);
-        var frameTitle = Txt($"frame {_currentFlaggedFrame:00} · correcting", 12, true, Brushes.White);
-        frameTitle.Margin = new Thickness(18);
-        canvas.Children.Add(frameTitle);
-        AddTo(main, canvas, 1);
-
-        var fdata = DemoData.FlaggedFrames.First(f => f.Frame == _currentFlaggedFrame);
-        var details = new StackPanel { Margin = new Thickness(20) };
-        details.Children.Add(Txt("WHY IT WAS FLAGGED", 12, true, _muted));
-        details.Children.Add(Txt($"Reliability                         {fdata.Reliability:0.00}", 14, false, _orange));
-        details.Children.Add(Txt($"Model uncertainty              {(1 - fdata.Reliability) / 2:0.00}", 14));
-        details.Children.Add(Txt($"Forward–backward agreement   {Math.Max(0.50, fdata.Reliability - .04):0.00}", 14));
-        details.Children.Add(new Border { Height = 20, Background = Brushes.Transparent });
-        details.Children.Add(Txt("WHERE IT CAME FROM", 12, true, _muted));
-        details.Children.Add(Txt("Origin                                      Propagated", 13));
-        details.Children.Add(Txt("Between anchors                        07 → 15", 13));
-        details.Children.Add(Txt("Prior review                                None", 13));
-        details.Children.Add(new Border { Height = 28, Background = Brushes.Transparent });
-
-        var save = Btn("Save correction and continue", SaveReviewerCorrection, true, 46);
-        var accept = Btn("Accept as propagated", AcceptCurrentFlag, false, 42);
-        var reject = Btn("Reject and re-propagate 07–15", ShowRepropagation, false, 42);
-        reject.Foreground = _orange;
-        var ret = Btn("Return whole set to annotator", ReturnWholeSet, false, 42);
-        ret.Foreground = _orange;
-        details.Children.Add(save);
-        details.Children.Add(new Border { Height = 8, Background = Brushes.Transparent });
-        details.Children.Add(accept);
-        details.Children.Add(new Border { Height = 8, Background = Brushes.Transparent });
-        details.Children.Add(reject);
-        details.Children.Add(new Border { Height = 20, Background = Brushes.Transparent });
-        details.Children.Add(ret);
-        AddTo(main, new Border { Child = new ScrollViewer { Content = details }, BorderBrush = _border, BorderThickness = new Thickness(1, 0, 0, 0) }, 2);
-
-        AddTo(root, main, 0, 2);
-        SetContent(root);
-    }
-
-    private void SaveReviewerCorrection() => SaveReviewerCorrectionLive();
-
-    private void SaveReviewerCorrectionLegacy()
-    {
-        _reviewedFlaggedFrames.Add(_currentFlaggedFrame);
-        _flagStatus[_currentFlaggedFrame] = "Corrected by you · verified";
-        if (_reviewInk != null) _reviewInk.Strokes.Clear();
-        MoveToNextUnreviewedFlag();
-    }
-
-    private void AcceptCurrentFlag() => AcceptCurrentFlagLive();
-
-    private void AcceptCurrentFlagLegacy()
-    {
-        _reviewedFlaggedFrames.Add(_currentFlaggedFrame);
-        _flagStatus[_currentFlaggedFrame] = "Accepted as propagated";
-        MoveToNextUnreviewedFlag();
-    }
-
-    private void MoveToNextUnreviewedFlag()
-    {
-        var next = DemoData.FlaggedFrames.Select(x => x.Frame).FirstOrDefault(f => !_reviewedFlaggedFrames.Contains(f), -1);
-        if (next == -1)
-        {
-            MessageBox.Show("All 4 flagged frames now have a reviewer decision. You can continue to completeness & approval.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-            ShowApproval();
-            return;
-        }
-        _currentFlaggedFrame = next;
-        ShowReviewFlagged();
-    }
-
-    private void ReturnWholeSet()
-    {
-        _submitted = false;
-        _approved = false;
-        _repropagationRunning = false;
-        _reviewedFlaggedFrames.Clear();
-        MessageBox.Show("The whole set was returned to the annotator. Editing is unlocked and a new submission will create the next version.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-        ShowAnnotatorTasks();
-    }
-
-    private void ShowRepropagation()
-    {
-        _currentScreen = "Repropagation";
-        _repropagationRunning = true;
-        var root = new Grid { Background = Brushes.White };
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(50) });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        AddTo(root, Header("N. More", "Expert Reviewer"), 0, 0);
-        AddTo(root, Stack(
-            Txt("loop_004 · same review screen, run in progress", 15, true),
-            Txt("task_01 · re-propagating interval 07–15", 12, false, _muted)
-        ).ToBorder(_border), 0, 1);
-
-        var main = new Grid();
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270) });
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
-
-        var frames = new StackPanel { Margin = new Thickness(18) };
-        frames.Children.Add(Txt("FRAMES IN 07–15", 12, true, _muted));
-        foreach (var i in Enumerable.Range(7, 9))
-        {
-            frames.Children.Add(new Border
-            {
-                Child = Stack(Txt($"frame {i:00}", 13, true), Txt(i == 10 ? "Regenerating now" : i == 11 ? "Your correction · kept as anchor" : i == 7 || i == 15 ? "Anchor · drawn by annotator" : "Regenerated", 11, false, i == 10 ? _blue : _muted)),
-                Padding = new Thickness(10),
-                BorderBrush = _border,
-                BorderThickness = new Thickness(0, 0, 0, 1)
-            });
-        }
-        AddTo(main, frames, 0);
-
-        var center = new Grid { Background = _dark };
-        var modal = new Border
-        {
-            Width = 520,
-            Height = 280,
-            Background = ColorBrush("#24252A"),
-            BorderBrush = ColorBrush("#3C3D44"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(5),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Padding = new Thickness(26)
-        };
-        var progress = new ProgressBar { Minimum = 0, Maximum = 7, Value = 4, Height = 10 };
-        var finish = Btn("Complete re-propagation (demo)", CompleteRepropagation, true, 42);
-        modal.Child = Stack(
-            Txt("Re-propagating frames 08–14", 17, true, Brushes.White),
-            Txt("MedSAM2 · university server · anchors 07, 11 and 15", 12, false, Brushes.LightGray),
-            progress,
-            Txt("4 of 7 frames regenerated · demo run", 11, false, Brushes.LightGray),
-            Txt("● Read anchors 07, 11 and 15                         done", 12, false, ColorBrush("#75E2C1")),
-            Txt("● Forward pass 07 → 15                             done", 12, false, ColorBrush("#75E2C1")),
-            Txt("● Backward pass 15 → 07                             running", 12, false, ColorBrush("#E7A33C")),
-            Txt("○ Score uncertainty and agreement                   waiting", 12, false, Brushes.LightGray),
-            new Border { Height = 10, Background = Brushes.Transparent },
-            finish
-        );
-        center.Children.Add(modal);
-        AddTo(main, center, 1);
-
-        var right = new StackPanel { Margin = new Thickness(20) };
-        right.Children.Add(Txt("WHAT THIS RUN CHANGES", 12, true, _muted));
-        right.Children.Add(Txt("✓ Your correction to frame 11 is kept and used as an extra anchor for this interval.", 12, false, _green));
-        right.Children.Add(Txt("✕ Frames 08–10 and 12–14 are discarded and regenerated.", 12, false, _orange));
-        right.Children.Add(Txt("→ New frames are scored again against 0.80.", 12));
-        right.Children.Add(Txt("🔒 v1 is untouched. The run is recorded in version history.", 12));
-        right.Children.Add(new Border { Height = 24, Background = Brushes.Transparent });
-        right.Children.Add(Btn("Cancel run", () => { _repropagationRunning = false; ShowReviewFlagged(); }, false, 42));
-        AddTo(main, right, 2);
-
-        AddTo(root, main, 0, 2);
-        SetContent(root);
-    }
-
-    private void CompleteRepropagation()
-    {
-        _repropagationRunning = false;
-        _flagStatus[12] = "Awaiting review · regenerated";
-        _reviewedFlaggedFrames.Remove(12);
-        MessageBox.Show("Re-propagation completed. The regenerated interval has been rescored and frame 12 is back in the review queue.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-        ShowReviewFlagged();
-    }
-
-    private void ShowApproval()
-    {
-        _currentScreen = "Approval";
-        var allReviewed = _reviewedFlaggedFrames.Count >= 4 && !_repropagationRunning;
-        var p = Page("Approve one cine loop — loop_004", "Cardiac A4C › task_01 Batch 01 › loop_004 · this screen approves the loop, nothing wider");
-
-        var statusText = allReviewed ? "✓ All completeness checks passed" : "! Complete all reviewer decisions before approval";
-        p.Children.Add(Txt(statusText, 13, true, allReviewed ? _green : _orange));
-        p.Children.Add(new Border { Height = 12, Background = Brushes.Transparent });
-        p.Children.Add(Txt("COMPLETENESS CHECK", 12, true, _muted));
-        foreach (var item in new[]
-        {
-            ("Every frame carries an annotation", "24 / 24", true),
-            ("Every flagged frame has a reviewer decision", $"{_reviewedFlaggedFrames.Count} / 4", _reviewedFlaggedFrames.Count >= 4),
-            ("Reviewer and timestamp recorded for each decision", $"{_reviewedFlaggedFrames.Count} / 4", _reviewedFlaggedFrames.Count >= 4),
-            ("Origin recorded for every frame", "24 / 24", true),
-            ("No propagation run in progress", _repropagationRunning ? "running" : "idle", !_repropagationRunning)
-        })
-        {
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            AddTo(row, Stack(Txt((item.Item3 ? "✓ " : "! ") + item.Item1, 13, false, item.Item3 ? _text : _orange)), 0);
-            AddTo(row, Txt(item.Item2, 12, true, item.Item3 ? _muted : _orange), 1);
-            p.Children.Add(Card(row, 10));
-        }
-
-        p.Children.Add(Txt("WHERE EACH ANNOTATION CAME FROM", 12, true, _muted));
-        var origins = new UniformGrid { Columns = 3 };
-        origins.Children.Add(Card(Stack(Txt("4", 28), Txt("Anchor frames — drawn by annotator", 12, false, _muted))));
-        origins.Children.Add(Card(Stack(Txt("17", 28), Txt("Propagated · accepted, above threshold", 12, false, _muted))));
-        origins.Children.Add(Card(Stack(Txt("3", 28, false, _orange), Txt("Corrected by you after flagging", 12, false, _muted))));
-        p.Children.Add(origins);
-        p.Children.Add(Txt("After approval, a Manager can export the immutable annotation package from the Manager workflow.", 12, false, _muted));
-
-        p.Children.Add(Txt("COMPLETION IS THREE SEPARATE THINGS", 12, true, _muted));
-        p.Children.Add(Card(Stack(
-            Txt("Loop      loop_004 — approved by an expert reviewer", 13, true),
-            Txt("Task       task_01 Batch 01 — 4 of 12 approved", 13),
-            Txt("Dataset    Cardiac A4C — 1 of 5 completed", 13)
-        )));
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(Btn("Return to annotator", ReturnWholeSet, false, 46));
-        actions.Children.Add(new Border { Width = 10 });
-        var approve = Btn(_approved ? "Loop approved" : "Approve loop_004", () =>
-        {
-            if (!allReviewed)
-            {
-                MessageBox.Show("Approval is disabled until every flagged frame has a reviewer decision and no propagation run is active.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
-            _approved = true;
-            MessageBox.Show("Loop approved. Version v2 is now locked. A Manager may now export it.", "EchoWave", MessageBoxButton.OK, MessageBoxImage.Information);
-            ShowApproval();
-        }, true, 46);
-        approve.IsEnabled = !_approved;
-        actions.Children.Add(approve);
-        p.Children.Add(actions);
-
-        SetContent(Shell("N. More", "Expert Reviewer", p,
-            ("My reviews", ShowReviewerReviews),
-            ("Review flagged frame", ShowReviewFlagged),
-            ("Re-propagation in progress", ShowRepropagation),
-            ("Completeness & approval", ShowApproval),
-            ("Sign out", SignOut)));
     }
 
     // ---------- Helpers ----------

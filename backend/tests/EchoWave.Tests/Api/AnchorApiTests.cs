@@ -14,6 +14,13 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
     private static readonly double[] Scores =
         [0, 0.01, 0.02, 0.15, 0.15, 0.10, 0.05, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.03, 0.12, 0.12, 0.08, 0.02, 0.03, 0.02];
 
+    /// <summary>The stand-in service reports each frame's motion as 10 x its score (10.2 motion pixels in all).</summary>
+    private static readonly double[] Motion = [.. Scores.Select(score => score * 10)];
+
+    /// <summary>What <see cref="AnchorProposal.Propose"/> gives for these scores with the default budget (DECISIONS 38);
+    /// checked against echowave_inference.anchors.propose.</summary>
+    private static readonly int[] Expected = [2, 6, 15];
+
     public AnchorApiTests(ApiFactory factory)
         : base(factory)
     {
@@ -34,17 +41,17 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.Equal(Scores, frames.Select(f => f.GetProperty("score").GetDouble()));
         Assert.Equal((0.5, 0.5), (proposal.GetProperty("motionWeight").GetDouble(), proposal.GetProperty("appearanceWeight").GetDouble()));
 
-        // One anchor per 10 frames, each in the middle of an equal share of the change: a quarter of it has built up by
-        // frame 4 and three quarters by frame 15 (DECISIONS 36). The first and last frames are not anchors.
+        // The fewest anchors that leave no frame more than the motion budget from the anchor it is filled in from, placed
+        // optimally (DECISIONS 38). The first and last frames are not anchors.
         var proposed = proposal.GetProperty("proposed").EnumerateArray().Select(a => a.GetInt32()).ToList();
-        Assert.Equal([4, 15], proposed);
-        Assert.Equal(AnchorProposal.Propose(Scores), proposed);
+        Assert.Equal(Expected, proposed);
+        Assert.Equal(AnchorProposal.Propose(Scores, Motion), proposed);
         Assert.Equal(4, proposal.GetProperty("maxAnchors").GetInt32());
         Assert.Equal(proposed, frames.Where(f => f.GetProperty("isProposed").GetBoolean()).Select(f => f.GetProperty("index").GetInt32()));
         var shares = proposal.GetProperty("intervals").EnumerateArray().Select(i => i.GetProperty("share").GetDouble()).ToList();
-        Assert.Equal(3, shares.Count); // 0–4 (one-sided), 4–15 and 15–19 (one-sided)
+        Assert.Equal(proposed.Count + 1, shares.Count); // one-sided before the first and after the last anchor
         Assert.Equal(1.0, shares.Sum(), precision: 9);
-        Assert.Equal(0.33 / 1.02, shares[0], precision: 9);
+        Assert.Equal(Scores.Skip(1).Take(proposed[0]).Sum() / Scores.Sum(), shares[0], precision: 9);
         Assert.Equal([0, 19], proposal.GetProperty("saved").EnumerateArray().Select(a => a.GetInt32()));
 
         // Nothing is saved, the Manager may look, someone outside the task may not, and without the service it is E07.
@@ -78,7 +85,7 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
         using var s = await PropagatedLoopAsync(20, [0, 19], propagate: false); // signs in the people and makes a task
         Factory.Model.ChangeScores = Scores;
         var proposed = await NewOpenedLoopAnchorsAsync(s);
-        Assert.Equal([4, 15], proposed);
+        Assert.Equal(Expected, proposed);
 
         Factory.Model.ChangeScores = null;
         Factory.Model.Ready = false;
@@ -152,7 +159,6 @@ public sealed class AnchorApiTests : ApiTestBase, IClassFixture<ApiFactory>
             targetStructure = "LVCavity",
             annotationType = "Mask",
             annotatorId = IdOf(people.Annotator),
-            reviewerId = IdOf(people.Reviewer),
             loopIds = new[] { loopId },
         }), HttpStatusCode.Created);
         using var annotator = await SignInAsync(people.Annotator);

@@ -13,15 +13,11 @@ public class CineLoopTests
     {
         { LoopStatus.NotStarted, Role.Annotator, [LoopAction.Open] },
         { LoopStatus.InProgress, Role.Annotator, [LoopAction.EditAnchorsAndMasks, LoopAction.Propagate, LoopAction.Submit] },
-        {
-            LoopStatus.UnderReview, Role.ExpertReviewer,
-            [LoopAction.Accept, LoopAction.Correct, LoopAction.Repropagate, LoopAction.Return, LoopAction.Approve]
-        },
+        { LoopStatus.UnderReview, Role.Annotator, [LoopAction.Accept, LoopAction.Correct, LoopAction.Repropagate] },
+        { LoopStatus.UnderReview, Role.Manager, [LoopAction.Return, LoopAction.Approve] },
         { LoopStatus.ReturnedForCorrection, Role.Annotator, [LoopAction.Reopen] },
         { LoopStatus.Approved, Role.Manager, [LoopAction.Export] },
-        { LoopStatus.Approved, Role.ExpertReviewer, [LoopAction.Export] },
-        { LoopStatus.InProgress, Role.ExpertReviewer, [] },
-        { LoopStatus.UnderReview, Role.Annotator, [] },
+        { LoopStatus.InProgress, Role.Manager, [] },
         { LoopStatus.Approved, Role.Annotator, [] },
         { LoopStatus.NotStarted, Role.Manager, [] },
     };
@@ -70,7 +66,7 @@ public class CineLoopTests
         var s = TestData.LoopInTask();
         var other = TestData.NewAnnotator("other");
 
-        AssertForbidden(() => s.Loop.Open(s.Reviewer, s.Task));
+        AssertForbidden(() => s.Loop.Open(s.Manager, s.Task));
         AssertForbidden(() => s.Loop.Open(other, s.Task));
         s.Loop.Open(s.Annotator, s.Task);
         AssertForbidden(() => s.Loop.EnsureEditableBy(other, s.Task));
@@ -101,15 +97,25 @@ public class CineLoopTests
     }
 
     [Fact]
-    public void Only_the_tasks_reviewer_reviews_returns_and_approves()
+    public void The_tasks_annotator_checks_the_flags_and_a_manager_returns_or_approves()
     {
         var s = Submitted();
 
-        s.Loop.EnsureReviewableBy(s.Reviewer, s.Task);
-        AssertForbidden(() => s.Loop.EnsureReviewableBy(s.Annotator, s.Task));
+        s.Loop.EnsureReviewableBy(s.Annotator, s.Task);
+        AssertForbidden(() => s.Loop.EnsureReviewableBy(s.Manager, s.Task));
+        AssertForbidden(() => s.Loop.EnsureReviewableBy(TestData.NewAnnotator("other"), s.Task));
         AssertForbidden(() => s.Loop.Approve(s.Annotator, s.Task, Now));
         AssertForbidden(() => s.Loop.Return(s.Annotator, s.Task, Reason, Now));
-        AssertForbidden(() => s.Loop.Submit(s.Reviewer, s.Task, Now));
+        AssertForbidden(() => s.Loop.Submit(s.Manager, s.Task, Now));
+    }
+
+    [Fact]
+    public void A_suspended_manager_cannot_approve()
+    {
+        var s = Submitted();
+        s.Manager.Suspend();
+
+        AssertForbidden(() => s.Loop.Approve(s.Manager, s.Task, Now));
     }
 
     [Fact]
@@ -117,11 +123,11 @@ public class CineLoopTests
     {
         var s = Submitted();
 
-        TestData.Fails(() => s.Loop.Return(s.Reviewer, s.Task, "too short", Now));
-        TestData.Fails(() => s.Loop.Return(s.Reviewer, s.Task, new string('x', 1001), Now));
+        TestData.Fails(() => s.Loop.Return(s.Manager, s.Task, "too short", Now));
+        TestData.Fails(() => s.Loop.Return(s.Manager, s.Task, new string('x', 1001), Now));
         Assert.Equal(LoopStatus.UnderReview, s.Loop.Status);
 
-        var loopReturn = s.Loop.Return(s.Reviewer, s.Task, Reason, Now);
+        var loopReturn = s.Loop.Return(s.Manager, s.Task, Reason, Now);
 
         Assert.Equal((LoopStatus.ReturnedForCorrection, 1, 1), (s.Loop.Status, s.Loop.LatestVersion, loopReturn.VersionNumber));
         AssertConflict(() => s.Loop.EnsureEditableBy(s.Annotator, s.Task)); // reopen first
@@ -131,12 +137,12 @@ public class CineLoopTests
     public void NF04_submit_return_resubmit_and_approve_write_versions_1_2_and_3()
     {
         var s = Submitted();
-        s.Loop.Return(s.Reviewer, s.Task, Reason, Now);
+        s.Loop.Return(s.Manager, s.Task, Reason, Now);
 
         s.Loop.Reopen(s.Annotator, s.Task);
         s.Loop.EnsureEditableBy(s.Annotator, s.Task);
         var v2 = s.Loop.Submit(s.Annotator, s.Task, Now);
-        var v3 = s.Loop.Approve(s.Reviewer, s.Task, Now);
+        var v3 = s.Loop.Approve(s.Manager, s.Task, Now);
 
         Assert.Equal((2, VersionKind.Submitted), (v2.Number, v2.Kind));
         Assert.Equal((3, VersionKind.Approved, 2), (v3.Number, v3.Kind, v3.BasedOnNumber));
@@ -147,14 +153,14 @@ public class CineLoopTests
     public void NF04_an_approved_loop_is_final()
     {
         var s = Submitted();
-        s.Loop.Approve(s.Reviewer, s.Task, Now);
+        s.Loop.Approve(s.Manager, s.Task, Now);
 
         Assert.Equal(ErrorCode.E09, TestData.Fails(() => s.Loop.EnsureEditableBy(s.Annotator, s.Task)).Code);
         AssertConflict(() => s.Loop.Reopen(s.Annotator, s.Task));
         AssertConflict(() => s.Loop.Submit(s.Annotator, s.Task, Now));
-        AssertConflict(() => s.Loop.Approve(s.Reviewer, s.Task, Now));
-        AssertConflict(() => s.Loop.Return(s.Reviewer, s.Task, Reason, Now));
-        AssertConflict(() => s.Loop.EnsureReviewableBy(s.Reviewer, s.Task));
+        AssertConflict(() => s.Loop.Approve(s.Manager, s.Task, Now));
+        AssertConflict(() => s.Loop.Return(s.Manager, s.Task, Reason, Now));
+        AssertConflict(() => s.Loop.EnsureReviewableBy(s.Annotator, s.Task));
     }
 
     [Fact]
@@ -165,7 +171,7 @@ public class CineLoopTests
         AssertConflict(() => s.Loop.EnsureEditableBy(s.Annotator, s.Task));
 
         s.Loop.Open(s.Annotator, s.Task);
-        AssertConflict(() => s.Loop.Approve(s.Reviewer, s.Task, Now));
+        AssertConflict(() => s.Loop.Approve(s.Manager, s.Task, Now));
         AssertConflict(() => s.Loop.Reopen(s.Annotator, s.Task));
 
         s.Loop.Submit(s.Annotator, s.Task, Now);
@@ -180,9 +186,9 @@ public class CineLoopTests
         var s = TestData.LoopInTask();
         var otherDataset = TestData.NewDataset("Other");
         var otherTask = AnnotationTask.Create(
-            otherDataset, "Other", TargetStructure.LVCavity, AnnotationType.Mask, s.Annotator, s.Reviewer, Now);
+            otherDataset, "Other", TargetStructure.LVCavity, AnnotationType.Mask, s.Annotator, Now);
         var secondTask = AnnotationTask.Create(
-            s.Dataset, "Second", TargetStructure.Myocardium, AnnotationType.Mask, s.Annotator, s.Reviewer, Now);
+            s.Dataset, "Second", TargetStructure.Myocardium, AnnotationType.Mask, s.Annotator, Now);
 
         TestData.Fails(() => s.Loop.AssignTo(otherTask));
         TestData.Fails(() => s.Loop.AssignTo(secondTask));

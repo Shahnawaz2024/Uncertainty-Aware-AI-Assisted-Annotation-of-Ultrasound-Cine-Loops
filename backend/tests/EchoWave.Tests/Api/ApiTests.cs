@@ -115,7 +115,6 @@ public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassF
         var people = await PeopleAsync();
         using var manager = await SignInAsync(people.Manager);
         using var annotator = await SignInAsync(people.Annotator);
-        using var reviewer = await SignInAsync(people.Reviewer);
 
         // Manager: dataset (duplicate names refused), a 10-frame PNG upload (frame_10 sorts after frame_9), and the task.
         var datasetName = $"CAMUS test {Guid.NewGuid():N}";
@@ -140,7 +139,6 @@ public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassF
             targetStructure = "LVCavity",
             annotationType = "Mask",
             annotatorId = IdOf(people.Annotator),
-            reviewerId = IdOf(people.Reviewer),
             loopIds = new[] { loopId },
         }), HttpStatusCode.Created);
         Assert.Equal(("Pending", 0.80), (task.GetProperty("status").GetString(), task.GetProperty("effectiveThreshold").GetDouble()));
@@ -205,8 +203,8 @@ public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassF
         var image = Images.Codec.TryDecodeGray(await (await annotator.GetAsync($"/api/cine-loops/{loopId}/frames/0/image")).Content.ReadAsByteArrayAsync());
         Assert.Equal((32, 24), (image!.Width, image.Height));
 
-        // The task's reviewer may look; another annotator may not.
-        Assert.Equal(HttpStatusCode.OK, (await reviewer.GetAsync($"/api/cine-loops/{loopId}/frames")).StatusCode);
+        // The Manager may look; another annotator may not.
+        Assert.Equal(HttpStatusCode.OK, (await manager.GetAsync($"/api/cine-loops/{loopId}/frames")).StatusCode);
         using var outsider = await SignInAsync((await PeopleAsync()).Annotator);
         await AssertErrorAsync(await outsider.GetAsync($"/api/cine-loops/{loopId}/frames"), HttpStatusCode.Forbidden, "E02");
 
@@ -294,7 +292,6 @@ public sealed class ApiTests(ApiFactory factory) : ApiTestBase(factory), IClassF
             targetStructure = "LVCavity",
             annotationType = "Mask",
             annotatorId = IdOf(people.Annotator),
-            reviewerId = IdOf(people.Reviewer),
             loopIds = new[] { loopId },
         }), HttpStatusCode.Created);
         var opened = await ReadAsync(await annotator.PostAsync($"/api/cine-loops/{loopId}/open", null), HttpStatusCode.OK);

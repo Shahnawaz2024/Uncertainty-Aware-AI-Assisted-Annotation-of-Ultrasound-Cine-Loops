@@ -81,8 +81,7 @@ public sealed class PropagationJobService(IAppDbContext db, IPropagationService 
     {
         var job = await LoadAsync(jobId, ct);
         var task = await TaskOfLoopAsync(job.LoopId, ct);
-        var owner = job.Purpose == JobPurpose.Repropagation ? task?.ReviewerId : task?.AnnotatorId;
-        if (!actor.IsActive || owner != actor.Id)
+        if (!actor.IsActive || task?.AnnotatorId != actor.Id)
         {
             throw DomainException.RoleNotAllowed("Only the person who runs the job's step can cancel it.");
         }

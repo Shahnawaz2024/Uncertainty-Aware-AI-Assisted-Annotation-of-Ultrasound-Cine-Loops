@@ -9,7 +9,7 @@ loop it then:
 
 - recomputes every change score from the stored frames with this script's own code (128 x 128, blur, Farneback
   motion, 1 - SSIM, shares, equal weights) and requires them to match the service's (TC-EW-KF01's reference);
-- applies the proposal rule with this script's copy of it, checked against the API's answer, to the LLD 3.2 score
+- applies the proposal rule (DECISIONS 38) with this script's copy of it, checked against the API's answer, to the LLD 3.2 score
   (mean absolute difference of the same prepared frames), for comparison;
 - finds the frame where the reference LV cavity area is halfway between ED and ES, to see whether image change
   follows the contraction.
@@ -36,7 +36,10 @@ import matplotlib.pyplot as plt  # noqa: E402  (the backend must be chosen first
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 from run_camus_loop import REPO_ROOT, check, sign_in  # noqa: E402  (a script in the same folder)
+
 from ultrasound import camus  # noqa: E402
+
+from echowave_inference import anchors  # noqa: E402
 
 SIZE, BLUR_KERNEL, BLUR_SIGMA = 128, (5, 5), 1.0
 FARNEBACK = (0.5, 3, 15, 3, 5, 1.2, 0)
@@ -66,21 +69,9 @@ def reference_scores(frames: list[np.ndarray]) -> dict[str, np.ndarray]:
     return {"motion": motion, "appearance": appearance, "score": 0.5 * share(motion) + 0.5 * share(appearance), "mad": share(mad)}
 
 
-def propose(scores: list[float]) -> list[int]:
-    """AnchorProposal.Propose (DECISIONS 36), copied for the comparison: checked against the API on every loop."""
-    count = len(scores)
-    k = min(max(2, -(-count // 10)), max(2, count // 5))  # one per 10 frames, at least 2, at most 20% of the frames
-    total = float(sum(scores))
-    if total <= 0:
-        return sorted({min(count - 1, (2 * j + 1) * count // (2 * k)) for j in range(k)})
-    built = np.cumsum(scores) / total
-    anchors: list[int] = []
-    for j in range(k):
-        hits = np.nonzero(built >= (2 * j + 1) / (2 * k))[0]
-        frame = int(hits[0]) if hits.size else count - 1
-        anchors.append(min(max(frame, anchors[-1] + 1 if anchors else 0), count - 1))
-    distinct = sorted(set(anchors))
-    return distinct if len(distinct) >= 2 else sorted({min(count - 1, (2 * j + 1) * count // (2 * k)) for j in range(k)})
+def propose(scores: list[float], motion: list[float]) -> list[int]:
+    """AnchorProposal.Propose (DECISIONS 38), from echowave_inference.anchors: checked against the API on every loop."""
+    return anchors.propose(np.asarray(scores, dtype=float), np.asarray(motion, dtype=float))
 
 
 def lv_halfway(reference: np.ndarray) -> int:
@@ -138,7 +129,7 @@ def main() -> None:
     users = {u["username"]: u["id"] for u in check(manager.get("/api/users"), 200)}
     check(manager.post("/api/tasks", json={
         "datasetId": dataset["id"], "name": "Anchor check", "targetStructure": "LVCavity", "annotationType": "Mask",
-        "annotatorId": users["annotator"], "reviewerId": users["reviewer"], "loopIds": [loop["id"] for _, _, loop in loops],
+        "annotatorId": users["annotator"], "loopIds": [loop["id"] for _, _, loop in loops],
     }), 201)
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -157,18 +148,20 @@ def main() -> None:
         difference = float(np.abs(np.array(api_scores) - reference["score"]).max())
         if difference > 1e-6:
             failures.append(f"{name}: change scores differ from the reference by {difference:.2e}")
-        if propose(api_scores) != proposal["proposed"]:
-            failures.append(f"{name}: this script's copy of the rule gives {propose(api_scores)}, the API {proposal['proposed']}")
+        api_motion = [f["motion"] for f in proposal["frames"]]
+        if propose(api_scores, api_motion) != proposal["proposed"]:
+            failures.append(f"{name}: this script's copy of the rule gives {propose(api_scores, api_motion)}, the API {proposal['proposed']}")
         proposed = proposal["proposed"]
-        if proposed[0] != 0 or proposed[-1] != loop["frameCount"] - 1 or len(proposed) > proposal["maxAnchors"]:
+        if (len(proposed) < 2 or len(proposed) > proposal["maxAnchors"] or proposed != sorted(set(proposed))
+                or not 0 <= proposed[0] <= proposed[-1] < loop["frameCount"]):
             failures.append(f"{name}: proposal {proposed} breaks the rules")
         _, labels = camus.load_sequence(patient, view, args.root)
         halfway = lv_halfway(labels) if labels is not None else -1
-        extra = [a for a in proposed[1:-1]]
+        extra = list(proposed)
         rho = spearmanr(reference["motion"][1:], reference["appearance"][1:]).statistic  # pyright: ignore[reportAttributeAccessIssue]
         result = {
             "loop": name, "frames": loop["frameCount"], "proposed": proposed, "extra": extra, "max_anchors": proposal["maxAnchors"],
-            "shares": [round(i["share"], 3) for i in proposal["intervals"]], "mad_proposed": propose(list(reference["mad"])),
+            "shares": [round(i["share"], 3) for i in proposal["intervals"]], "mad_proposed": propose(list(reference["mad"]), api_motion),
             "lv_halfway": halfway, "nearest_extra_to_lv_halfway": min((abs(a - halfway) for a in extra), default=None),
             "spearman_motion_appearance": round(float(rho), 3), "seconds": round(seconds, 3), "score": api_scores,
             "max_difference": difference,

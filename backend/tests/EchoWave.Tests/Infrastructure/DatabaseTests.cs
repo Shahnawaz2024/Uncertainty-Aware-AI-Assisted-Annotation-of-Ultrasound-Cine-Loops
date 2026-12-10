@@ -51,16 +51,15 @@ public class DatabaseTests
     }
 
     [DbFact]
-    public async Task The_annotator_and_the_reviewer_of_a_task_are_different_people()
+    public async Task A_task_names_only_its_annotator_after_the_two_role_migration()
     {
-        using var temp = new TempStore();
         await using var db = TestDatabase.NewContext();
-        var seeded = await SeededLoop.CreateAsync(db, temp.Store);
 
-        var error = await Assert.ThrowsAsync<PostgresException>(() =>
-            db.Database.ExecuteSqlAsync($"UPDATE annotation_tasks SET reviewer_id = annotator_id WHERE id = {seeded.Task.Id}"));
+        var reviewerColumns = await db.Database.SqlQuery<int>(
+            $"SELECT count(*)::int AS \"Value\" FROM information_schema.columns WHERE table_name = 'annotation_tasks' AND column_name = 'reviewer_id'").SingleAsync();
+        var reviewers = await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM users WHERE role = 'ExpertReviewer'").SingleAsync();
 
-        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal((0, 0), (reviewerColumns, reviewers));
     }
 
     [DbFact]

@@ -222,10 +222,6 @@ namespace EchoWave.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("name");
 
-                    b.Property<Guid>("ReviewerId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("reviewer_id");
-
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("text")
@@ -249,13 +245,8 @@ namespace EchoWave.Infrastructure.Persistence.Migrations
                     b.HasIndex("DatasetId")
                         .HasDatabaseName("ix_annotation_tasks_dataset_id");
 
-                    b.HasIndex("ReviewerId")
-                        .HasDatabaseName("ix_annotation_tasks_reviewer_id");
-
                     b.ToTable("annotation_tasks", null, t =>
                         {
-                            t.HasCheckConstraint("ck_annotation_tasks_annotator_is_not_reviewer", "annotator_id <> reviewer_id");
-
                             t.HasCheckConstraint("ck_annotation_tasks_threshold_override", "threshold_override IS NULL OR threshold_override > 0 AND threshold_override < 1");
                         });
                 });
@@ -999,13 +990,6 @@ namespace EchoWave.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_annotation_tasks_datasets_dataset_id");
-
-                    b.HasOne("EchoWave.Domain.Entities.User", null)
-                        .WithMany()
-                        .HasForeignKey("ReviewerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("fk_annotation_tasks_users_reviewer_id");
                 });
 
             modelBuilder.Entity("EchoWave.Domain.Entities.CineLoop", b =>

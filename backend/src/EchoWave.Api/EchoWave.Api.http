@@ -59,7 +59,7 @@ Content-Type: video/mp4
 < ../../../outputs/videos/patient0451_4CH.mp4
 --EchoWaveBoundary--
 
-### Accounts, sorted by username: annotator, manager, reviewer (Manager)
+### Accounts, sorted by username: annotator, manager (Manager)
 # @name users
 GET {{api}}/api/users
 Authorization: Bearer {{manager.response.body.token}}
@@ -76,7 +76,6 @@ Content-Type: application/json
   "targetStructure": "LVCavity",
   "annotationType": "Mask",
   "annotatorId": "{{users.response.body.$[0].id}}",
-  "reviewerId": "{{users.response.body.$[2].id}}",
   "loopIds": ["{{loop.response.body.id}}"]
 }
 
@@ -139,22 +138,22 @@ POST {{api}}/api/cine-loops/{{loop.response.body.id}}/submissions
 Authorization: Bearer {{annotator.response.body.token}}
 Idempotency-Key: submit-{{loop.response.body.id}}-1
 
-### The review queue: pending frames lowest score first, progress "reviewed of toReview" (Expert Reviewer)
+### The review queue: pending frames lowest score first, progress "reviewed of toReview" (the task's Annotator)
 # @name queue
 GET {{api}}/api/cine-loops/{{loop.response.body.id}}/review-queue
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{annotator.response.body.token}}
 
-### Accept the lowest-scoring frame (Expert Reviewer)
+### Accept the lowest-scoring frame (the task's Annotator)
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/{{queue.response.body.pending[0].index}}/decision
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{annotator.response.body.token}}
 Content-Type: application/json
 
 { "decision": "accept" }
 
-### Correct a frame: the mask is saved as a review revision of v1 (Expert Reviewer)
+### Correct a frame: the mask is saved as a review revision of v1 (the task's Annotator)
 # Point the file line at a mask PNG of frame size. PUT .../frames/5/mask with the PNG as body does the same.
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/5/decision
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{annotator.response.body.token}}
 Content-Type: multipart/form-data; boundary=EchoWaveBoundary
 
 --EchoWaveBoundary
@@ -168,21 +167,21 @@ Content-Type: image/png
 < ./path/to/frame-005-mask.png
 --EchoWaveBoundary--
 
-### Reject a frame: 202 with the re-propagation job over the interval between the nearest trusted frames (Expert Reviewer)
+### Reject a frame: 202 with the re-propagation job over the interval between the nearest trusted frames (the task's Annotator)
 # @name rejection
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/decision
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{annotator.response.body.token}}
 Content-Type: application/json
 
 { "decision": "reject" }
 
 ### Re-propagation status; then the rejected frame is back in the queue as Repropagated
 GET {{api}}/api/propagation-jobs/{{rejection.response.body.id}}
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{annotator.response.body.token}}
 
-### Return the set with a reason of 10 to 1000 characters; corrections become anchors (Expert Reviewer)
+### Return the set with a reason of 10 to 1000 characters; corrections become anchors (Manager)
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/returns
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{manager.response.body.token}}
 Content-Type: application/json
 
 { "reason": "The ED anchor misses the apex; please redraw it." }
@@ -195,9 +194,9 @@ Authorization: Bearer {{annotator.response.body.token}}
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/open
 Authorization: Bearer {{annotator.response.body.token}}
 
-### Approve: writes Approved version vN+1 and locks the loop; 409 E10 lists failing checks (Expert Reviewer)
+### Approve: writes Approved version vN+1 and locks the loop; 409 E10 lists failing checks (Manager)
 POST {{api}}/api/cine-loops/{{loop.response.body.id}}/approval
-Authorization: Bearer {{reviewer.response.body.token}}
+Authorization: Bearer {{manager.response.body.token}}
 
 ### Version history, version 1's manifest and one of its masks (read-only)
 GET {{api}}/api/cine-loops/{{loop.response.body.id}}/versions
@@ -219,7 +218,7 @@ Authorization: Bearer {{manager.response.body.token}}
 GET {{api}}/api/cine-loops/{{loop.response.body.id}}/frames/10/revisions
 Authorization: Bearer {{manager.response.body.token}}
 
-### Export the approved loop: 201 with the finished job (Manager or Expert Reviewer); also { "taskId": ... } or { "datasetId": ... }
+### Export the approved loop: 201 with the finished job (Manager); also { "taskId": ... } or { "datasetId": ... }
 # @name export
 POST {{api}}/api/export-jobs
 Authorization: Bearer {{manager.response.body.token}}
@@ -246,7 +245,7 @@ PATCH {{api}}/api/users/{{newUser.response.body.id}}
 Authorization: Bearer {{manager.response.body.token}}
 Content-Type: application/json
 
-{ "role": "ExpertReviewer" }
+{ "role": "Manager" }
 
 ### Suspend: no sign-in, tokens refused (E01); the reply lists the account's unfinished tasks
 POST {{api}}/api/users/{{newUser.response.body.id}}/suspend

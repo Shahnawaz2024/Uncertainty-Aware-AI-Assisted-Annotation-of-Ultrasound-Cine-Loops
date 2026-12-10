@@ -1,239 +1,62 @@
-# EchoWave Frontend: What happens after each click
+# EchoWave desktop: what happens after each click
 
-This is a **prototype workflow**. The buttons change screens and update local demo state. The ASP.NET Core API is not required to demonstrate the UI yet.
+The WPF client calls only the EchoWave API (`http://localhost:5278/api/`, or `ECHOWAVE_API_URL`). Start the database,
+the inference service and the API first (see the repository README). There are two roles (DECISIONS 37): the
+**Manager** and the **Annotator**. The Annotator draws, runs the AI and checks the frames it flags; the Manager
+approves or returns each loop and exports.
 
 ## 1. Sign in
 
-The Sign In screen has only **Username** and **Password**, matching the wireframe. There is no role selector.
-
-Demo usernames:
-
-- `a.karim` → Manager
-- `l.fatima` → Annotator
-- `n.more` → Expert Reviewer
-
-Password is accepted in prototype mode.
-
-### After clicking Sign in
+Username and password; the account decides the role. In Development the API creates `manager` and `annotator` with the
+passwords in the API's user secrets.
 
 - Manager → **Datasets & tasks**
 - Annotator → **My tasks**
-- Expert Reviewer → **My reviews**
 
-The role is determined by the account; the user cannot change it on the sign-in screen.
-
----
-
-## 2. Manager workflow
-
-### Datasets & tasks
-
-- **New task** → opens **Create & assign task**.
-- Manager can move to **Annotator accounts** or **Settings** from the sidebar.
-
-### Create & assign task
-
-- Select cine loops, annotation type, reliability threshold, annotator, reviewer and due date.
-- **Create and assign** → adds a demo task and returns to **Datasets & tasks**.
-
-### Annotator accounts
-
-- **New account** and **Suspend account** show prototype actions. Real account creation/suspension will call the backend API.
-
-### Settings
-
-- **Save changes** → saves the current prototype settings locally for the current UI session.
-
----
-
-## 3. Annotator workflow
-
-### My tasks
-
-- **Open loop_004** → opens **Annotation workspace**.
-- Double-clicking a cine-loop row also opens the workspace.
-
-### Annotation workspace
-
-The main screen contains:
-
-- Ultrasound image area
-- Brush tool
-- Eraser/clear tool
-- Select/pan-style tool
-- Zoom placeholder action
-- Current frame information
-- Anchor list
-- Timeline
-
-### Frame selection
-
-Moving the timeline changes the current frame and rebuilds the workspace around that frame.
-
-### Anchors chosen by the AI
-
-Opening a loop for the first time saves the AI's anchors: about one per 10 frames, placed so they split the video's
-motion into equal parts. They need not include the first or last frame. **Use the AI's anchors again** replaces the
-current anchors with the AI's proposal.
-
-### Add as anchor
-
-If the current frame is not already an anchor:
-
-**Add as anchor** → adds that frame to the anchor list.
-
-### Remove anchor
-
-**Remove anchor** → removes the current frame from the anchor list and removes its manual annotation state. Any anchor
-can be removed while at least 2 remain.
-
-### Annotate anchor
-
-For an anchor marked **Awaiting annotation**:
-
-**Annotate** → moves to that frame.
-
-Use the brush on the canvas, then click:
-
-**Save annotation** → marks that anchor as annotated.
-
-### Propagation gate
-
-Propagation is disabled until **every selected anchor has an annotation**.
-
-When all anchors are annotated:
-
-**Run propagation** → starts the propagation job and shows it frame by frame: anchors dark, finished frames green, the frame being worked on blue, waiting frames grey, with a count, a bar and the time left. When the job succeeds, **Quality check & submit** opens.
-
----
-
-## 4. Quality check workflow
-
-The screen shows:
-
-- Reliability threshold
-- Number of flagged frames
-- Number above threshold
-- Mean reliability
-- Reliability bars across the cine-loop
-- Flagged-frame list
-
-### Save and close
-
-Returns to the annotation workspace.
-
-### Submit annotation set for review
-
-Enabled after propagation completes.
-
-Clicking it:
-
-1. Marks the set as submitted.
-2. Treats the working version as immutable v1.
-3. Moves the demonstration to the Expert Reviewer workflow.
-4. Opens **My reviews**.
-
----
-
-## 5. Expert Reviewer workflow
-
-### My reviews
-
-- **Continue loop_004** → opens **Review flagged frame**.
-- Double-clicking a review row also opens the flagged-frame review screen.
-
-### Review flagged frame
-
-The reviewer can select any of the four flagged frames.
-
-For the selected frame the screen shows:
-
-- Reliability
-- Model uncertainty
-- Forward/backward agreement
-- Annotation origin
-- Anchor interval
-
-### Save correction and continue
-
-The reviewer draws on the correction canvas and clicks:
-
-**Save correction and continue**
-
-The current flagged frame becomes **Corrected by you · verified** and the next unreviewed flagged frame opens.
-
-### Accept as propagated
-
-Marks the current flagged frame as accepted and opens the next unreviewed flagged frame.
-
-### Reject and re-propagate 07–15
-
-Opens **Re-propagation in progress**.
-
-### Return whole set to annotator
-
-Returns the set to the annotator and unlocks the annotator workflow in the prototype.
-
----
-
-## 6. Re-propagation workflow
-
-The screen displays the affected interval and progress information, including the frame strip of that interval (done, working, waiting).
-
-### Complete re-propagation (demo)
-
-Simulates the AI run completing, rescoring the regenerated interval and placing the affected frame back into the review queue.
-
-### Cancel run
-
-Returns to flagged-frame review.
-
----
-
-## 7. Completeness & approval
-
-The screen checks:
-
-- Every frame has an annotation.
-- Every flagged frame has a reviewer decision.
-- Reviewer/timestamp information exists for decisions.
-- Origin is recorded for every frame.
-- No propagation run is active.
-
-### Approve loop_004
-
-The button is enabled only when all flagged frames have decisions and no re-propagation is running.
-
-Clicking it:
-
-1. Approves the loop.
-2. Represents creation/locking of approved version v2.
-3. Unlocks Export.
-
-### Export set
-
-Disabled before approval.
-
-After approval:
-
-**Export set** → simulates export of the completed annotation set.
-
----
-
-## 8. Backend integration later
-
-The current UI uses demo state. Replace the prototype actions with calls to the existing ASP.NET Core API for:
-
-- Authentication and role retrieval
-- Dataset/task loading
-- Task creation/assignment
-- Frame loading
-- Anchor annotation save
-- Propagation start/status
-- Reliability and flagged-frame results
-- Annotation submission
-- Reviewer decisions/corrections
-- Re-propagation
-- Completeness checks
-- Approval
-- Export
+## 2. Manager
+
+Sidebar: **Datasets & tasks**, **Approvals**, **Annotator accounts**, **Model evaluation**, **Settings**, **Sign out**.
+
+- **Datasets & tasks.** Datasets, every task with its Annotator, threshold, status and loop count.
+  **New task** opens the task form; **Export approved loops from selected task** saves a ZIP.
+- **New task.** Dataset (or a new one), task name, structure, the Annotator, an optional reliability threshold, and
+  the cine files (NIfTI, MP4, AVI, MPEG). **Upload and assign** uploads them and creates the task.
+- **Approvals.** Every assigned loop with its version, flagged frames, how many of them the Annotator has decided, and
+  a status: *Annotator checking*, *Ready for approval*, *Returned*, *Approved*, *Not submitted*. Filter chips at the top.
+  - **View frames** opens the frame browser read-only (scores, flag reasons, decisions).
+  - **Completeness and approval** shows the five checks and the version history. **Approve and lock** is enabled when
+    every check passes (every flagged frame decided, nothing running). **Return for correction** needs a reason of
+    10 to 1000 characters and sends the loop back to the Annotator. **Export this loop** works once it is approved.
+- **Annotator accounts.** Create, edit, suspend, reactivate and reset passwords.
+- **Model evaluation.** The model's measured results; **Settings**: model and each dataset's thresholds.
+
+## 3. Annotator
+
+Top bar: **My tasks**, **Open annotation workspace**, **Quality check & submit**, **Check flagged frames**, **Sign out**.
+
+- **My tasks.** Task cards and every assigned loop. The action follows the loop's status: *Open* (not started, in
+  progress, returned), *Check flags* (submitted), *View* (approved). A returned loop shows the Manager's reason.
+- **Annotation workspace.**
+  - Opening a loop for the first time saves the AI's anchors: an optimal algorithm (dynamic programming) picks the
+    fewest frames that leave no frame far, in heart motion, from the anchor it is filled in from (2 on most CAMUS half
+    cycles, more on longer or uneven loops). They need not include the first or last frame. **Use the AI's anchors again** restores them.
+  - **Add as anchor** / **Remove anchor** (while at least 2 remain); draw a closed outline on each anchor; moving to the
+    next anchor saves the drawing.
+  - **Run propagation** (enabled when every anchor is drawn) shows progress frame by frame: anchors dark, finished frames
+    green, the frame being worked on blue, waiting frames grey, with a count, a bar and the time left.
+- **Quality check & submit.** Threshold, flagged and unflagged counts, mean reliability, the score of every frame and the
+  flagged list. **Submit and check the flagged frames** writes version vN (it never changes) and opens the frame browser.
+- **Check flagged frames.** Flagged frames first, lowest score first, each with its mask, scores and flag reason; filters
+  *Flagged*, *Normal*, *All*.
+  - **Save correction** (draw the true edge; **Remove painted area from mask** cuts away extra area). The frame becomes
+    trusted.
+  - **Accept propagated frame**: the frame becomes trusted.
+  - **Reject and re-propagate**: the AI redoes the frames between the nearest trusted frames, shown frame by frame; the
+    rejected frame comes back to the queue.
+  - When every flagged frame has a decision the loop waits for the Manager. Anchors and the working set stay locked until
+    the Manager returns the loop.
+
+## 4. After approval
+
+The approved loop is locked (version vN+1 = vN plus the corrections). The Manager exports it: a ZIP with `manifest.json`,
+one mask PNG per frame and `review_log.csv`.

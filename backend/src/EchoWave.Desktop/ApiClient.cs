@@ -54,10 +54,10 @@ public sealed class ApiClient : IDisposable
     }
 
     public Task<TaskView> CreateTaskAsync(Guid datasetId, string name, string targetStructure,
-        Guid annotatorId, Guid reviewerId, double? thresholdOverride, IReadOnlyList<Guid> loopIds) =>
+        Guid annotatorId, double? thresholdOverride, IReadOnlyList<Guid> loopIds) =>
         SendAsync<TaskView>(HttpMethod.Post, "tasks", JsonContent.Create(new
         {
-            datasetId, name, targetStructure, annotationType = "Mask", annotatorId, reviewerId, thresholdOverride, loopIds
+            datasetId, name, targetStructure, annotationType = "Mask", annotatorId, thresholdOverride, loopIds
         }, options: Json), default);
 
     public Task<LoopView> OpenLoopAsync(Guid id, CancellationToken ct = default) =>

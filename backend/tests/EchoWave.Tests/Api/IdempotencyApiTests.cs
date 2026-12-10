@@ -46,16 +46,16 @@ public sealed class IdempotencyApiTests : ApiTestBase, IClassFixture<ApiFactory>
 
         // Reject (it starts a job) and return the same job.
         var decision = $"/api/cine-loops/{s.LoopId}/frames/3/decision";
-        var rejection = await ReadAsync(await PostAsync(s.Reviewer, decision, JsonContent.Create(new { decision = "reject" }), "reject-3"), HttpStatusCode.Accepted);
-        var again = await ReadAsync(await PostAsync(s.Reviewer, decision, JsonContent.Create(new { decision = "reject" }), "reject-3"), HttpStatusCode.Accepted);
+        var rejection = await ReadAsync(await PostAsync(s.Annotator, decision, JsonContent.Create(new { decision = "reject" }), "reject-3"), HttpStatusCode.Accepted);
+        var again = await ReadAsync(await PostAsync(s.Annotator, decision, JsonContent.Create(new { decision = "reject" }), "reject-3"), HttpStatusCode.Accepted);
         Assert.Equal(rejection.GetProperty("id").GetGuid(), again.GetProperty("id").GetGuid());
-        await RunJobAsync(s.Reviewer, rejection.GetProperty("id").GetGuid());
+        await RunJobAsync(s.Annotator, rejection.GetProperty("id").GetGuid());
 
         // Approval: one version 2.
         await AcceptPendingAsync(s);
         var approval = $"/api/cine-loops/{s.LoopId}/approval";
-        var v2 = await ReadAsync(await PostAsync(s.Reviewer, approval, null, "approve-1"), HttpStatusCode.Created);
-        Assert.Equal(v2.GetRawText(), (await ReadAsync(await PostAsync(s.Reviewer, approval, null, "approve-1"), HttpStatusCode.Created)).GetRawText());
+        var v2 = await ReadAsync(await PostAsync(s.Manager, approval, null, "approve-1"), HttpStatusCode.Created);
+        Assert.Equal(v2.GetRawText(), (await ReadAsync(await PostAsync(s.Manager, approval, null, "approve-1"), HttpStatusCode.Created)).GetRawText());
         Assert.Equal(2, (await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/versions"), HttpStatusCode.OK)).GetArrayLength());
 
         // Export: one package; the same key with another body, or on another endpoint, is refused.
@@ -68,8 +68,8 @@ public sealed class IdempotencyApiTests : ApiTestBase, IClassFixture<ApiFactory>
         const string different = "This Idempotency-Key was used for a different request; use a new key for a new request.";
         await AssertErrorAsync(await PostAsync(s.Manager, "/api/export-jobs", JsonContent.Create(new { taskId = s.TaskId }), "export-1"),
             HttpStatusCode.Conflict, "Validation", different);
-        // Keys belong to one user, so "another endpoint" is checked with the reviewer's own approval key.
-        await AssertErrorAsync(await PostAsync(s.Reviewer, decision, JsonContent.Create(new { decision = "accept" }), "approve-1"),
+        // Keys belong to one user, so "another endpoint" is checked with the Annotator's own submission key.
+        await AssertErrorAsync(await PostAsync(s.Annotator, decision, JsonContent.Create(new { decision = "accept" }), "submit-1"),
             HttpStatusCode.Conflict, "Validation", different);
     }
 
@@ -86,10 +86,10 @@ public sealed class IdempotencyApiTests : ApiTestBase, IClassFixture<ApiFactory>
         await ReadAsync(submitted, HttpStatusCode.Created);
         Assert.False(submitted.Headers.Contains(IdempotencyMiddleware.ReplayedHeader));
 
-        // Another user's identical key is a different key: the reviewer's request runs.
-        var accepted = await PostAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/frames/3/decision", JsonContent.Create(new { decision = "accept" }), "submit-x");
-        await ReadAsync(accepted, HttpStatusCode.OK);
-        Assert.False(accepted.Headers.Contains(IdempotencyMiddleware.ReplayedHeader));
+        // Another user's identical key is a different key: the Manager's approval runs (and is refused, flags are open).
+        var approval = await PostAsync(s.Manager, $"/api/cine-loops/{s.LoopId}/approval", null, "submit-x");
+        await AssertErrorAsync(approval, HttpStatusCode.Conflict, "E10");
+        Assert.False(approval.Headers.Contains(IdempotencyMiddleware.ReplayedHeader));
 
         const string bad = "An Idempotency-Key has 1 to 200 visible ASCII characters.";
         await AssertErrorAsync(await PostAsync(s.Annotator, submissions, null, new string('k', 201)), HttpStatusCode.BadRequest, "Validation", bad);
@@ -101,27 +101,27 @@ public sealed class IdempotencyApiTests : ApiTestBase, IClassFixture<ApiFactory>
     {
         using var s = await SubmittedLoopAsync(10, [0, 5, 9]);
         var tasks = await ReadAsync(await s.Manager.GetAsync("/api/tasks"), HttpStatusCode.OK);
-        var reviewerId = tasks.EnumerateArray().Single(t => t.GetProperty("id").GetGuid() == s.TaskId).GetProperty("reviewerId").GetGuid();
+        var annotatorId = tasks.EnumerateArray().Single(t => t.GetProperty("id").GetGuid() == s.TaskId).GetProperty("annotatorId").GetGuid();
         var accept = JsonContent.Create(new { decision = "accept" });
         string Decision(int frame) => $"/api/cine-loops/{s.LoopId}/frames/{frame}/decision";
 
         // Still running (a pending key from moments ago): refused.
-        await AddKeyAsync(reviewerId, "busy", DateTimeOffset.UtcNow, complete: false);
-        await AssertErrorAsync(await PostAsync(s.Reviewer, Decision(1), accept, "busy"), HttpStatusCode.Conflict, "Validation",
+        await AddKeyAsync(annotatorId, "busy", DateTimeOffset.UtcNow, complete: false);
+        await AssertErrorAsync(await PostAsync(s.Annotator, Decision(1), accept, "busy"), HttpStatusCode.Conflict, "Validation",
             "A request with this Idempotency-Key is still being processed; try again in a moment.");
 
         // Pending for longer than 2 minutes (the API stopped mid-request), or completed more than 24 hours ago: runs again.
-        await AddKeyAsync(reviewerId, "stale", DateTimeOffset.UtcNow.AddMinutes(-3), complete: false);
-        await ReadAsync(await PostAsync(s.Reviewer, Decision(1), JsonContent.Create(new { decision = "accept" }), "stale"), HttpStatusCode.OK);
-        await AddKeyAsync(reviewerId, "old", DateTimeOffset.UtcNow.AddHours(-25), complete: true);
-        var fresh = await PostAsync(s.Reviewer, Decision(4), JsonContent.Create(new { decision = "accept" }), "old");
+        await AddKeyAsync(annotatorId, "stale", DateTimeOffset.UtcNow.AddMinutes(-3), complete: false);
+        await ReadAsync(await PostAsync(s.Annotator, Decision(1), JsonContent.Create(new { decision = "accept" }), "stale"), HttpStatusCode.OK);
+        await AddKeyAsync(annotatorId, "old", DateTimeOffset.UtcNow.AddHours(-25), complete: true);
+        var fresh = await PostAsync(s.Annotator, Decision(4), JsonContent.Create(new { decision = "accept" }), "old");
         await ReadAsync(fresh, HttpStatusCode.OK);
         Assert.False(fresh.Headers.Contains(IdempotencyMiddleware.ReplayedHeader));
         Assert.Equal(0, await CountAsync(db => db.IdempotencyKeys.CountAsync(k => k.CreatedAt < DateTimeOffset.UtcNow.AddHours(-24))));
 
         // A correction retried with a new multipart boundary is the same request: one review revision.
-        var first = await ReadAsync(await PostAsync(s.Reviewer, Decision(2), CorrectionForm(), "fix-2"), HttpStatusCode.OK);
-        var retry = await PostAsync(s.Reviewer, Decision(2), CorrectionForm(), "fix-2");
+        var first = await ReadAsync(await PostAsync(s.Annotator, Decision(2), CorrectionForm(), "fix-2"), HttpStatusCode.OK);
+        var retry = await PostAsync(s.Annotator, Decision(2), CorrectionForm(), "fix-2");
         Assert.Equal(first.GetRawText(), (await ReadAsync(retry, HttpStatusCode.OK)).GetRawText());
         Assert.Equal("true", retry.Headers.GetValues(IdempotencyMiddleware.ReplayedHeader).Single());
         var record = await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/frames/2/revisions"), HttpStatusCode.OK);

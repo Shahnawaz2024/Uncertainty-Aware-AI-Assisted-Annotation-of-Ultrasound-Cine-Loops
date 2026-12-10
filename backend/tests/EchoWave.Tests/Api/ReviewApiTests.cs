@@ -34,7 +34,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
     {
         using var s = await SubmittedLoopAsync(10, [0, 9], Rc01Uncertainty);
 
-        var queue = await QueueAsync(s.Reviewer, s.LoopId);
+        var queue = await QueueAsync(s.Annotator, s.LoopId);
         Assert.Equal((1, 0, 5), (queue.GetProperty("version").GetInt32(), queue.GetProperty("reviewed").GetInt32(), queue.GetProperty("toReview").GetInt32()));
         Assert.Equal([2, 7, 4, 6, 3], Pending(queue));
         var scores = queue.GetProperty("pending").EnumerateArray().Select(f => f.GetProperty("score").GetDouble()).ToList();
@@ -42,8 +42,8 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.False(Frame(queue, 1).GetProperty("isFlagged").GetBoolean());
         Assert.Equal(10, queue.GetProperty("frames").GetArrayLength());
 
-        await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, 2, "accept"), HttpStatusCode.OK);
-        var corrected = await ReadAsync(await CorrectAsync(s.Reviewer, s.LoopId, 7, LeftHalfMask()), HttpStatusCode.OK);
+        await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, 2, "accept"), HttpStatusCode.OK);
+        var corrected = await ReadAsync(await CorrectAsync(s.Annotator, s.LoopId, 7, LeftHalfMask()), HttpStatusCode.OK);
         Assert.Equal((2, 5), (corrected.GetProperty("reviewed").GetInt32(), corrected.GetProperty("toReview").GetInt32()));
 
         queue = await QueueAsync(s.Manager, s.LoopId); // the Manager may look too
@@ -55,21 +55,21 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
     public async Task RC02_accepted_and_corrected_frames_are_trusted_review_revisions_and_v1_does_not_change()
     {
         using var s = await SubmittedLoopAsync(10, [0, 9], Rc01Uncertainty);
-        var v1 = await TextAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/versions/1");
+        var v1 = await TextAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1");
 
-        var accepted = await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, 2, "accept"), HttpStatusCode.OK);
-        Assert.Equal(("Accepted", true, "Expert Reviewer"), (accepted.GetProperty("decision").GetString(), accepted.GetProperty("isTrusted").GetBoolean(),
+        var accepted = await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, 2, "accept"), HttpStatusCode.OK);
+        Assert.Equal(("Accepted", true, "Annotator"), (accepted.GetProperty("decision").GetString(), accepted.GetProperty("isTrusted").GetBoolean(),
             accepted.GetProperty("decidedBy").GetProperty("displayName").GetString()));
         Assert.True(accepted.GetProperty("decidedAt").GetDateTimeOffset() > DateTimeOffset.UnixEpoch);
 
-        var corrected = await ReadAsync(await CorrectAsync(s.Reviewer, s.LoopId, 7, LeftHalfMask()), HttpStatusCode.OK);
+        var corrected = await ReadAsync(await CorrectAsync(s.Annotator, s.LoopId, 7, LeftHalfMask()), HttpStatusCode.OK);
         Assert.Equal(("Corrected", 1), (corrected.GetProperty("decision").GetString(), corrected.GetProperty("revisionNo").GetInt32()));
 
-        // A frame that was not flagged can be corrected too, here through PUT .../mask (LLD 10.3: Annotator, Reviewer).
-        var saved = await ReadAsync(await PutMaskAsync(s.Reviewer, s.LoopId, 1, LeftHalfMask()), HttpStatusCode.OK);
+        // A frame that was not flagged can be corrected too, here through PUT .../mask (Under review it is a correction).
+        var saved = await ReadAsync(await PutMaskAsync(s.Annotator, s.LoopId, 1, LeftHalfMask()), HttpStatusCode.OK);
         Assert.Equal((1, 1), (saved.GetProperty("frameIndex").GetInt32(), saved.GetProperty("revisionNo").GetInt32()));
 
-        var queue = await QueueAsync(s.Reviewer, s.LoopId);
+        var queue = await QueueAsync(s.Annotator, s.LoopId);
         foreach (var index in new[] { 1, 7 })
         {
             var frame = Frame(queue, index);
@@ -82,19 +82,19 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.Equal((3, 6), (queue.GetProperty("reviewed").GetInt32(), queue.GetProperty("toReview").GetInt32()));
 
         // The submitted version is unchanged; the loop's current mask is the correction.
-        Assert.Equal(v1, await TextAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/versions/1"));
-        Assert.Equal(Pixels(Images.Mask(32, 24)), Pixels(await BytesAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/versions/1/frames/7/mask")));
+        Assert.Equal(v1, await TextAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1"));
+        Assert.Equal(Pixels(Images.Mask(32, 24)), Pixels(await BytesAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1/frames/7/mask")));
         Assert.Equal(Pixels(LeftHalfMask()), Pixels(await BytesAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/frames/7/mask")));
 
         // Refused: the wrong role, an anchor, a correction without its mask, an unknown decision, an empty mask, no such frame.
-        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 3, "accept"), HttpStatusCode.Forbidden, "E02");
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 0, "accept"), HttpStatusCode.Conflict, "E02",
+        await AssertErrorAsync(await DecideAsync(s.Manager, s.LoopId, 3, "accept"), HttpStatusCode.Forbidden, "E02");
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 0, "accept"), HttpStatusCode.Conflict, "E02",
             "Frame 0 is an anchor drawn by the Annotator; return the set to have it changed.");
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 3, "correct"), HttpStatusCode.BadRequest, "Validation",
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 3, "correct"), HttpStatusCode.BadRequest, "Validation",
             "A correction needs its mask: send multipart/form-data with decision=correct and the PNG in the field mask.");
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 3, "maybe"), HttpStatusCode.BadRequest, "Validation", "The decision is accept, correct or reject.");
-        await AssertErrorAsync(await CorrectAsync(s.Reviewer, s.LoopId, 3, Images.Mask(32, 24, empty: true)), HttpStatusCode.BadRequest, "E04");
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 42, "accept"), HttpStatusCode.NotFound, "NotFound");
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 3, "maybe"), HttpStatusCode.BadRequest, "Validation", "The decision is accept, correct or reject.");
+        await AssertErrorAsync(await CorrectAsync(s.Annotator, s.LoopId, 3, Images.Mask(32, 24, empty: true)), HttpStatusCode.BadRequest, "E04");
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 42, "accept"), HttpStatusCode.NotFound, "NotFound");
     }
 
     [DbFact]
@@ -108,7 +108,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         }
 
         using var s = await SubmittedLoopAsync(20, [0, 10, 19]);
-        var queue = await QueueAsync(s.Reviewer, s.LoopId);
+        var queue = await QueueAsync(s.Annotator, s.LoopId);
 
         Assert.Equal([4, 1, 2, 3, 5, 6, 7, 8, 9], Pending(queue)); // lowest score first, then frame order
         Assert.Equal(("LowAgreement", 0.70), (Frame(queue, 4).GetProperty("flagReason").GetString(), Frame(queue, 4).GetProperty("score").GetDouble()));
@@ -128,10 +128,10 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
     public async Task RC03_rejecting_frame_8_re_propagates_only_frames_5_to_13_between_the_nearest_trusted_frames()
     {
         using var s = await SubmittedLoopAsync(20, [0, 19]);
-        var v1 = await TextAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/versions/1");
-        await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, 14, "accept"), HttpStatusCode.OK);
-        await ReadAsync(await CorrectAsync(s.Reviewer, s.LoopId, 4, LeftHalfMask()), HttpStatusCode.OK);
-        var before = await QueueAsync(s.Reviewer, s.LoopId);
+        var v1 = await TextAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1");
+        await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, 14, "accept"), HttpStatusCode.OK);
+        await ReadAsync(await CorrectAsync(s.Annotator, s.LoopId, 4, LeftHalfMask()), HttpStatusCode.OK);
+        var before = await QueueAsync(s.Annotator, s.LoopId);
 
         // The second run scores frames 5-13 higher, except frame 9.
         foreach (var index in Enumerable.Range(5, 9))
@@ -139,7 +139,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
             Factory.Model.UncertaintyByFrame[index] = index == 9 ? 0.40 : 0.05;
         }
 
-        var response = await DecideAsync(s.Reviewer, s.LoopId, 8, "reject");
+        var response = await DecideAsync(s.Annotator, s.LoopId, 8, "reject");
         var job = await ReadAsync(response, HttpStatusCode.Accepted);
         var jobId = job.GetProperty("id").GetGuid();
         Assert.Equal($"/api/propagation-jobs/{jobId}", response.Headers.Location!.ToString());
@@ -147,23 +147,23 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
             job.GetProperty("intervals")[0].GetProperty("start").GetInt32(), job.GetProperty("intervals")[0].GetProperty("end").GetInt32()));
 
         // While it runs: no second job, no decisions inside the interval; frames outside it can still be decided (LLD 8.4).
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 10, "reject"), HttpStatusCode.Conflict, "E06", "A propagation job is already running.");
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 6, "accept"), HttpStatusCode.Conflict, "E02",
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 10, "reject"), HttpStatusCode.Conflict, "E06", "A propagation job is already running.");
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 6, "accept"), HttpStatusCode.Conflict, "E02",
             "Frames 5–13 are being re-propagated; decide them when the job ends.");
-        await AssertErrorAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict, "E10",
+        await AssertErrorAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict, "E10",
             "A propagation job is already running.");
-        await AssertErrorAsync(await s.Reviewer.PostAsJsonAsync($"/api/cine-loops/{s.LoopId}/returns", new { reason = "The anchor at frame 0 is wrong." }),
+        await AssertErrorAsync(await s.Manager.PostAsJsonAsync($"/api/cine-loops/{s.LoopId}/returns", new { reason = "The anchor at frame 0 is wrong." }),
             HttpStatusCode.Conflict, "E02");
-        Assert.Equal(jobId, (await QueueAsync(s.Reviewer, s.LoopId)).GetProperty("activeJob").GetProperty("id").GetGuid());
-        await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, 2, "accept"), HttpStatusCode.OK);
+        Assert.Equal(jobId, (await QueueAsync(s.Annotator, s.LoopId)).GetProperty("activeJob").GetProperty("id").GetGuid());
+        await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, 2, "accept"), HttpStatusCode.OK);
 
-        Assert.Equal("Succeeded", (await RunJobAsync(s.Reviewer, jobId)).GetProperty("status").GetString());
+        Assert.Equal("Succeeded", (await RunJobAsync(s.Annotator, jobId)).GetProperty("status").GetString());
         var request = Factory.Model.Requests[^1];
         Assert.Equal((4, 14), (request.Start, request.End));
         Assert.Equal([4, 14], request.Trusted.Select(t => t.FrameIndex));
         Assert.EndsWith("/masks/4/v1/r0001.png", request.Trusted[0].Path, StringComparison.Ordinal); // the correction is the trusted mask
 
-        var after = await QueueAsync(s.Reviewer, s.LoopId);
+        var after = await QueueAsync(s.Annotator, s.LoopId);
         foreach (var index in Enumerable.Range(0, 20))
         {
             var frame = Frame(after, index);
@@ -182,12 +182,12 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.Equal("Repropagated", Frame(after, 8).GetProperty("decision").GetString());
         Assert.Equal([9, 1, 3, 15, 16, 17, 18, 8], Pending(after));
         Assert.Equal((3, 11), (after.GetProperty("reviewed").GetInt32(), after.GetProperty("toReview").GetInt32()));
-        Assert.Equal(v1, await TextAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/versions/1"));
+        Assert.Equal(v1, await TextAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1"));
 
         var history = await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/history"), HttpStatusCode.OK);
         var rows = history.EnumerateArray().ToList();
         var rejected = rows.Single(r => r.GetProperty("action").GetString() == "FrameRejected");
-        Assert.Equal("Expert Reviewer", rejected.GetProperty("user").GetProperty("displayName").GetString());
+        Assert.Equal("Annotator", rejected.GetProperty("user").GetProperty("displayName").GetString());
         var finished = rows.Single(r => r.GetProperty("action").GetString() == "RepropagationFinished");
         Assert.Equal((JsonValueKind.Null, "Succeeded"), (finished.GetProperty("user").ValueKind, finished.GetProperty("details").GetProperty("status").GetString()));
         Assert.Superset(new HashSet<string> { "FrameAccepted", "FrameCorrected", "FrameRejected", "RepropagationStarted" },
@@ -195,17 +195,17 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
 
         // With the service stopped, the rejection is refused and frames 5-13 keep their masks.
         Factory.Model.Ready = false;
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 9, "reject"), HttpStatusCode.ServiceUnavailable, "E07", "Propagation service not available.");
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 9, "reject"), HttpStatusCode.ServiceUnavailable, "E07", "Propagation service not available.");
         Factory.Model.Ready = true;
-        Assert.Equal(after.GetProperty("frames").GetRawText(), (await QueueAsync(s.Reviewer, s.LoopId)).GetProperty("frames").GetRawText());
+        Assert.Equal(after.GetProperty("frames").GetRawText(), (await QueueAsync(s.Annotator, s.LoopId)).GetProperty("frames").GetRawText());
 
         // A run that fails part-way changes nothing either: no masks, no scores, no decisions.
         Factory.Model.FailOnCall = Factory.Model.Requests.Count + 1;
-        var failedJob = await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, 9, "reject"), HttpStatusCode.Accepted);
-        var failed = await RunJobAsync(s.Reviewer, failedJob.GetProperty("id").GetGuid());
+        var failedJob = await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, 9, "reject"), HttpStatusCode.Accepted);
+        var failed = await RunJobAsync(s.Annotator, failedJob.GetProperty("id").GetGuid());
         Assert.Equal("Failed", failed.GetProperty("status").GetString());
         Assert.Contains("Propagation service not available.", failed.GetProperty("intervals")[0].GetProperty("error").GetString(), StringComparison.Ordinal);
-        Assert.Equal(after.GetProperty("frames").GetRawText(), (await QueueAsync(s.Reviewer, s.LoopId)).GetProperty("frames").GetRawText());
+        Assert.Equal(after.GetProperty("frames").GetRawText(), (await QueueAsync(s.Annotator, s.LoopId)).GetProperty("frames").GetRawText());
     }
 
     [DbFact]
@@ -229,26 +229,26 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         await ReadAsync(await s.Annotator.PostAsync($"/api/cine-loops/{s.LoopId}/submissions", null), HttpStatusCode.Created);
 
         // SH02 step 3 and RC04: approval needs a decision on every flagged frame.
-        await AssertErrorAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict, "E10",
+        await AssertErrorAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict, "E10",
             "7 flagged frames have no decision.");
-        var pending = Pending(await QueueAsync(s.Reviewer, s.LoopId));
+        var pending = Pending(await QueueAsync(s.Annotator, s.LoopId));
         foreach (var frame in pending.SkipLast(1))
         {
-            await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, frame, "accept"), HttpStatusCode.OK);
+            await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, frame, "accept"), HttpStatusCode.OK);
         }
 
-        completeness = await ReadAsync(await s.Reviewer.GetAsync($"/api/cine-loops/{s.LoopId}/completeness"), HttpStatusCode.OK);
+        completeness = await ReadAsync(await s.Annotator.GetAsync($"/api/cine-loops/{s.LoopId}/completeness"), HttpStatusCode.OK);
         var decided = completeness.GetProperty("checks").EnumerateArray().Single(c => c.GetProperty("check").GetString() == "FlagsDecided");
         Assert.Equal((false, "1 flagged frame has no decision.", pending[^1]), (completeness.GetProperty("canApprove").GetBoolean(),
             decided.GetProperty("message").GetString(), decided.GetProperty("frames")[0].GetInt32()));
-        var refused = await ReadAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict);
+        var refused = await ReadAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict);
         Assert.Equal(("E10", "1 flagged frame has no decision.", "FlagsDecided"), (refused.GetProperty("code").GetString(),
             refused.GetProperty("message").GetString(), refused.GetProperty("details").GetProperty("failed")[0].GetProperty("check").GetString()));
-        Assert.Equal("UnderReview", (await ReadAsync(await s.Reviewer.GetAsync($"/api/cine-loops/{s.LoopId}"), HttpStatusCode.OK)).GetProperty("status").GetString());
+        Assert.Equal("UnderReview", (await ReadAsync(await s.Annotator.GetAsync($"/api/cine-loops/{s.LoopId}"), HttpStatusCode.OK)).GetProperty("status").GetString());
 
-        await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, pending[^1], "accept"), HttpStatusCode.OK);
-        Assert.True((await ReadAsync(await s.Reviewer.GetAsync($"/api/cine-loops/{s.LoopId}/completeness"), HttpStatusCode.OK)).GetProperty("canApprove").GetBoolean());
-        await ReadAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
+        await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, pending[^1], "accept"), HttpStatusCode.OK);
+        Assert.True((await ReadAsync(await s.Annotator.GetAsync($"/api/cine-loops/{s.LoopId}/completeness"), HttpStatusCode.OK)).GetProperty("canApprove").GetBoolean());
+        await ReadAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
     }
 
     [DbFact]
@@ -266,24 +266,25 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         var v1Manifest = await TextAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1");
         var v1Frame3 = await BytesAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/versions/1/frames/3/mask");
 
-        // SH01 step 2 and NF04: no edits while Under review.
-        await AssertErrorAsync(await PutMaskAsync(s.Annotator, s.LoopId, 2, Images.Mask(32, 24)), HttpStatusCode.Conflict, "E09", "This cine loop is read-only.");
+        // SH01 step 2 and NF04: no edits to the working set while Under review (a mask the Annotator saves now is a
+        // correction, a review revision: RC02), and the Manager draws nothing.
+        await AssertErrorAsync(await PutMaskAsync(s.Manager, s.LoopId, 2, Images.Mask(32, 24)), HttpStatusCode.Forbidden, "E02");
         await AssertErrorAsync(await s.Annotator.PostAsync($"/api/cine-loops/{s.LoopId}/propagation-jobs", null), HttpStatusCode.Conflict, "E09");
         await AssertErrorAsync(await s.Annotator.PostAsync($"/api/cine-loops/{s.LoopId}/submissions", null), HttpStatusCode.Conflict, "E09");
 
-        // The reviewer corrects frame 3 and returns the set with a reason (10 to 1000 characters).
-        await ReadAsync(await CorrectAsync(s.Reviewer, s.LoopId, 3, LeftHalfMask()), HttpStatusCode.OK);
-        await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, 1, "accept"), HttpStatusCode.OK);
-        await AssertErrorAsync(await s.Reviewer.PostAsJsonAsync($"/api/cine-loops/{s.LoopId}/returns", new { reason = "short" }), HttpStatusCode.BadRequest,
+        // The Annotator corrects frame 3; the Manager returns the set with a reason (10 to 1000 characters).
+        await ReadAsync(await CorrectAsync(s.Annotator, s.LoopId, 3, LeftHalfMask()), HttpStatusCode.OK);
+        await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, 1, "accept"), HttpStatusCode.OK);
+        await AssertErrorAsync(await s.Manager.PostAsJsonAsync($"/api/cine-loops/{s.LoopId}/returns", new { reason = "short" }), HttpStatusCode.BadRequest,
             "Validation", "A return reason needs 10 to 1000 characters; this one has 5.");
         const string reason = "Frame 5 cuts off the apex; please redraw it.";
-        var returned = await ReadAsync(await s.Reviewer.PostAsJsonAsync($"/api/cine-loops/{s.LoopId}/returns", new { reason }), HttpStatusCode.Created);
+        var returned = await ReadAsync(await s.Manager.PostAsJsonAsync($"/api/cine-loops/{s.LoopId}/returns", new { reason }), HttpStatusCode.Created);
         Assert.Equal((1, reason), (returned.GetProperty("version").GetInt32(), returned.GetProperty("reason").GetString()));
         Assert.Equal([3], returned.GetProperty("correctedFramesCopied").EnumerateArray().Select(f => f.GetInt32()));
         Assert.Equal(("ReturnedForCorrection", 1), await StatusAsync(s));
         var returns = await ReadAsync(await s.Annotator.GetAsync($"/api/cine-loops/{s.LoopId}/returns"), HttpStatusCode.OK);
         Assert.Equal(reason, returns[0].GetProperty("reason").GetString());
-        await AssertErrorAsync(await s.Reviewer.GetAsync($"/api/cine-loops/{s.LoopId}/review-queue"), HttpStatusCode.Conflict, "E02");
+        await AssertErrorAsync(await s.Annotator.GetAsync($"/api/cine-loops/{s.LoopId}/review-queue"), HttpStatusCode.Conflict, "E02");
 
         // SH01 step 3: reopened, the correction is in the working set as a trusted anchor; its intervals need propagation.
         var reopened = await ReadAsync(await s.Annotator.PostAsync($"/api/cine-loops/{s.LoopId}/open", null), HttpStatusCode.OK);
@@ -308,19 +309,19 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
 
         // NF04: approval writes version 3; the loop is final.
         await AcceptPendingAsync(s);
-        var v3 = await ReadAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
+        var v3 = await ReadAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
         Assert.Equal((3, "Approved", 2), (v3.GetProperty("number").GetInt32(), v3.GetProperty("kind").GetString(), v3.GetProperty("basedOn").GetInt32()));
         Assert.Equal(("Approved", 3), await StatusAsync(s));
         await AssertErrorAsync(await PutMaskAsync(s.Annotator, s.LoopId, 2, Images.Mask(32, 24)), HttpStatusCode.Conflict, "E09");
-        await AssertErrorAsync(await DecideAsync(s.Reviewer, s.LoopId, 2, "accept"), HttpStatusCode.Conflict, "E09", "This cine loop is read-only.");
-        await AssertErrorAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict, "E09");
-        Assert.Equal(Pixels(LeftHalfMask()), Pixels(await BytesAsync(s.Reviewer, $"/api/cine-loops/{s.LoopId}/frames/3/mask")));
+        await AssertErrorAsync(await DecideAsync(s.Annotator, s.LoopId, 2, "accept"), HttpStatusCode.Conflict, "E09", "This cine loop is read-only.");
+        await AssertErrorAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Conflict, "E09");
+        Assert.Equal(Pixels(LeftHalfMask()), Pixels(await BytesAsync(s.Annotator, $"/api/cine-loops/{s.LoopId}/frames/3/mask")));
 
         // SH05: the history lists versions 1, 2 and 3; version 1 opens with its masks as first submitted.
         var versions = (await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/versions"), HttpStatusCode.OK)).EnumerateArray()
             .Select(v => (v.GetProperty("number").GetInt32(), v.GetProperty("kind").GetString(), v.GetProperty("createdBy").GetProperty("displayName").GetString()))
             .ToList();
-        Assert.Equal([(1, "Submitted", "Annotator"), (2, "Submitted", "Annotator"), (3, "Approved", "Expert Reviewer")], versions);
+        Assert.Equal([(1, "Submitted", "Annotator"), (2, "Submitted", "Annotator"), (3, "Approved", "Manager")], versions);
         Assert.Equal(Pixels(Images.Mask(32, 24)), Pixels(v1Frame3));
         await AssertErrorAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/versions/9"), HttpStatusCode.NotFound, "NotFound");
 
@@ -333,7 +334,7 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
     public async Task SH03_each_frame_record_and_the_audit_trail_show_origin_user_and_time()
     {
         using var s = await SubmittedLoopAsync(10, [0, 5, 9]);
-        await ReadAsync(await CorrectAsync(s.Reviewer, s.LoopId, 7, LeftHalfMask()), HttpStatusCode.OK);
+        await ReadAsync(await CorrectAsync(s.Annotator, s.LoopId, 7, LeftHalfMask()), HttpStatusCode.OK);
 
         var anchor = await RecordAsync(s, 0);
         Assert.Equal(("Mask", "LVCavity", 1, true), (anchor.GetProperty("annotationType").GetString(), anchor.GetProperty("structure").GetString(),
@@ -349,14 +350,14 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         var corrected = (await RecordAsync(s, 7)).GetProperty("revisions").EnumerateArray().ToList();
         Assert.Equal([("Working", "Propagated"), ("Review", "ExpertCorrected")],
             corrected.Select(r => (r.GetProperty("scope").GetString(), r.GetProperty("origin").GetString())));
-        Assert.Equal((1, "Expert Reviewer"), (corrected[1].GetProperty("version").GetInt32(), corrected[1].GetProperty("author").GetProperty("displayName").GetString()));
+        Assert.Equal((1, "Annotator"), (corrected[1].GetProperty("version").GetInt32(), corrected[1].GetProperty("author").GetProperty("displayName").GetString()));
 
         var rows = (await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}/history"), HttpStatusCode.OK)).EnumerateArray().ToList();
         var actions = rows.Select(r => r.GetProperty("action").GetString()).ToList();
         Assert.Equal(
             ["LoopUploaded", "LoopOpened", "AnchorsProposed", "AnchorsSaved", "MaskSaved", "MaskSaved", "MaskSaved", "PropagationStarted", "PropagationFinished", "LoopSubmitted", "FrameCorrected"],
             actions);
-        Assert.Equal(["Manager", "Annotator", "Annotator", "Expert Reviewer"],
+        Assert.Equal(["Manager", "Annotator", "Annotator", "Annotator"],
             new[] { "LoopUploaded", "LoopOpened", "LoopSubmitted", "FrameCorrected" }.Select(a => rows.First(r => r.GetProperty("action").GetString() == a)
                 .GetProperty("user").GetProperty("displayName").GetString()));
         Assert.All(rows, r => Assert.True(r.GetProperty("at").GetDateTimeOffset() > DateTimeOffset.UnixEpoch));
@@ -370,13 +371,13 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         var name = (await ReadAsync(await s.Manager.GetAsync($"/api/cine-loops/{s.LoopId}"), HttpStatusCode.OK)).GetProperty("name").GetString()!;
 
         // Step 3: a loop that is not approved cannot be exported.
-        await AssertErrorAsync(await s.Reviewer.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } }), HttpStatusCode.Forbidden, "E02");
+        await AssertErrorAsync(await s.Annotator.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } }), HttpStatusCode.Forbidden, "E02");
         await AssertErrorAsync(await s.Manager.PostAsJsonAsync("/api/export-jobs", new { datasetId = s.DatasetId }), HttpStatusCode.Conflict, "E10",
             "The dataset has no approved cine loop to export.");
 
-        await ReadAsync(await CorrectAsync(s.Reviewer, s.LoopId, 2, LeftHalfMask()), HttpStatusCode.OK);
+        await ReadAsync(await CorrectAsync(s.Annotator, s.LoopId, 2, LeftHalfMask()), HttpStatusCode.OK);
         await AcceptPendingAsync(s);
-        await ReadAsync(await s.Reviewer.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
+        await ReadAsync(await s.Manager.PostAsync($"/api/cine-loops/{s.LoopId}/approval", null), HttpStatusCode.Created);
 
         // Steps 1 and 2: export and open the package.
         var created = await s.Manager.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } });
@@ -412,14 +413,14 @@ public sealed class ReviewApiTests : ApiTestBase, IClassFixture<ApiFactory>
         Assert.Equal(("LoopSubmitted", "LoopApproved"), (logActions[0], logActions[^1]));
         Assert.Equal(1, logActions.Count(a => a == "FrameCorrected"));
         Assert.Equal(6, logActions.Count(a => a == "FrameAccepted"));
-        Assert.Contains(log, line => line.Contains(",FrameCorrected,Expert Reviewer,", StringComparison.Ordinal) && line.Split(',')[4] == "2");
+        Assert.Contains(log, line => line.Contains(",FrameCorrected,Annotator,", StringComparison.Ordinal) && line.Split(',')[4] == "2");
 
         // A whole task, by the Manager; only Managers can create or open export jobs.
         var byTask = await ReadAsync(await s.Manager.PostAsJsonAsync("/api/export-jobs", new { taskId = s.TaskId }), HttpStatusCode.Created);
         Assert.Equal(("Task", s.LoopId), (byTask.GetProperty("scope").GetString(), byTask.GetProperty("loopIds")[0].GetGuid()));
         await ReadAsync(await s.Manager.GetAsync($"/api/export-jobs/{jobId}"), HttpStatusCode.OK);
 
-        // Refused: the Annotator, a reviewer of another task, a request naming two scopes or none, an unknown loop.
+        // Refused: the Annotator, an Annotator of no task, a request naming two scopes or none, an unknown loop.
         using var outsider = await OutsiderAsync();
         await AssertErrorAsync(await s.Annotator.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } }), HttpStatusCode.Forbidden, "E02");
         await AssertErrorAsync(await outsider.PostAsJsonAsync("/api/export-jobs", new { loopIds = new[] { s.LoopId } }), HttpStatusCode.Forbidden, "E02");

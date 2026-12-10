@@ -3,8 +3,7 @@ namespace EchoWaveFrontend;
 public enum UserRole
 {
     Manager,
-    Annotator,
-    ExpertReviewer
+    Annotator
 }
 
 public sealed record ErrorBody(string Code, string Message, Dictionary<string, object?> Details);
@@ -30,7 +29,6 @@ public sealed record TaskView(
     double? ThresholdOverride,
     double EffectiveThreshold,
     Guid AnnotatorId,
-    Guid ReviewerId,
     string Status,
     DateOnly? DueDate,
     IReadOnlyList<Guid> LoopIds);
@@ -240,17 +238,9 @@ public record TaskRow(
     string Name,
     string Id,
     string Annotator,
-    string Reviewer,
     string Threshold,
     string Status,
     string Progress);
-
-public record LoopRow(
-    string Loop,
-    string Progress,
-    string Version,
-    string Status,
-    string Action);
 
 public record LoopDashboardRow(
     Guid Id,
@@ -260,46 +250,3 @@ public record LoopDashboardRow(
     string Version,
     string Status,
     string Action);
-
-public record FlaggedFrame(
-    int Frame,
-    double Reliability,
-    string Reason,
-    string Status);
-
-public static class DemoData
-{
-    public static readonly string[] Datasets =
-    {
-        "Cardiac A4C",
-        "Cardiac A2C",
-        "Carotid long axis"
-    };
-
-    public static readonly List<TaskRow> Tasks =
-    [
-        new("Batch 01 — segmentation mask", "task_01", "L. Fatima", "N. More", "0.80", "In progress", "4 of 12 loops approved"),
-        new("Batch 02 — segmentation mask", "task_02", "R. Haque", "N. More", "0.85", "Pending", "not started"),
-        new("Batch 03 — ROI box", "task_03", "S. Islam", "A. Rahman", "0.75", "Under review", "6 of 8 loops approved"),
-        new("Pilot set — segmentation mask", "task_04", "L. Fatima", "N. More", "0.80", "Completed", "6 of 6 loops approved"),
-        new("Batch 04 — segmentation mask", "task_05", "R. Haque", "A. Rahman", "0.80", "Returned for correction", "loop_002 sent back")
-    ];
-
-    public static readonly List<LoopRow> Loops =
-    [
-        new("loop_001", "4 anchors · 24 frames", "v2", "Approved", "View"),
-        new("loop_002", "needs frame 15 redrawn", "v1", "Returned for correction", "Correct"),
-        new("loop_003", "submitted · 3 flagged", "v1", "Under review", "View"),
-        new("loop_004", "submitted · 4 flagged", "v1", "Under review", "View"),
-        new("loop_005", "2 of 4 anchors annotated", "working", "In progress", "Continue"),
-        new("loop_006", "4 anchors proposed", "—", "Not started", "Start")
-    ];
-
-    public static readonly List<FlaggedFrame> FlaggedFrames =
-    [
-        new(12, .68, "high model uncertainty and low forward–backward agreement", "Awaiting review"),
-        new(11, .72, "high model uncertainty", "Corrected by you · verified"),
-        new(19, .76, "low forward–backward agreement", "Awaiting review"),
-        new(5, .79, "low forward–backward agreement", "Awaiting review")
-    ];
-}

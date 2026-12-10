@@ -140,14 +140,13 @@ public sealed class TokenService(JwtOptions options, TimeProvider clock)
     }
 }
 
-/// <summary>Development only: applies the migrations and creates the three seeded accounts from user secrets.</summary>
+/// <summary>Development only: applies the migrations and creates the two seeded accounts from user secrets.</summary>
 public static class DevelopmentSetup
 {
     private static readonly (string Username, string DisplayName, Role Role, string Key)[] Accounts =
     [
         ("manager", "Manager", Role.Manager, "Manager"),
         ("annotator", "Annotator", Role.Annotator, "Annotator"),
-        ("reviewer", "Expert Reviewer", Role.ExpertReviewer, "Reviewer"),
     ];
 
     public static async Task RunAsync(IServiceProvider services, IConfiguration configuration, ILogger logger)

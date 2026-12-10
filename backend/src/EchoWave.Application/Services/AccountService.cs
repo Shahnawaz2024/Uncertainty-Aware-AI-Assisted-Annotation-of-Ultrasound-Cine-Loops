@@ -174,7 +174,7 @@ public sealed class AccountService(IAppDbContext db, IPasswordService passwords,
 
     private async Task<List<TaskSummary>> UnfinishedTasksAsync(Guid userId, CancellationToken ct) =>
         await db.Tasks.AsNoTracking()
-            .Where(t => (t.AnnotatorId == userId || t.ReviewerId == userId) && t.Status != AnnotationTaskStatus.Completed)
+            .Where(t => t.AnnotatorId == userId && t.Status != AnnotationTaskStatus.Completed)
             .OrderBy(t => t.Name)
             .Select(t => new TaskSummary(t.Id, t.Name, t.Status))
             .ToListAsync(ct);

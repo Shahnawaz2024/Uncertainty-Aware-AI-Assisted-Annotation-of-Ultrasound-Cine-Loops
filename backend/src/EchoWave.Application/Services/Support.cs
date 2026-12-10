@@ -37,15 +37,15 @@ internal static class Access
         }
     }
 
-    /// <summary>The Manager, and the task's Annotator and Expert Reviewer, can see a loop (LLD 10.3: assigned users).</summary>
+    /// <summary>The Manager and the task's Annotator can see a loop (LLD 10.3: assigned users).</summary>
     public static void EnsureCanView(User actor, AnnotationTask? task)
     {
-        if (actor.IsActive && (actor.Role == Role.Manager || (task is not null && (task.AnnotatorId == actor.Id || task.ReviewerId == actor.Id))))
+        if (actor.IsActive && (actor.Role == Role.Manager || (task is not null && task.AnnotatorId == actor.Id)))
         {
             return;
         }
 
-        throw DomainException.RoleNotAllowed("Only the Manager and the task's Annotator and Expert Reviewer can see this cine loop.");
+        throw DomainException.RoleNotAllowed("Only the Manager and the task's Annotator can see this cine loop.");
     }
 }
 
