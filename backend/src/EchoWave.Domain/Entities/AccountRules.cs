@@ -43,7 +43,7 @@ public static partial class AccountRules
     }
 
     /// <param name="activeManagers">Active Manager accounts now, the target included.</param>
-    /// <param name="unfinishedTasks">Tasks that are not completed in which the account is the Annotator or the Expert Reviewer.</param>
+    /// <param name="unfinishedTasks">Tasks that are not completed in which the account is the Annotator.</param>
     public static void EnsureCanChangeRole(User target, Role newRole, int activeManagers, int unfinishedTasks)
     {
         if (target.Role == newRole)

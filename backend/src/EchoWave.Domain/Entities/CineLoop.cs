@@ -85,15 +85,18 @@ public sealed class CineLoop
 
     public int LastFrame => FrameCount - 1;
 
-    /// <summary>What a role may do to a loop in each status: the table of LLD 6.3.</summary>
+    /// <summary>
+    /// What a role may do to a loop in each status: the table of LLD 6.3 with two roles (DECISIONS 37). Under review, the
+    /// Annotator checks the flagged frames and the Manager approves or returns the set once they are decided.
+    /// </summary>
     public static IReadOnlySet<LoopAction> PermittedActions(LoopStatus status, Role role) => (status, role) switch
     {
         (LoopStatus.NotStarted, Role.Annotator) => Actions(LoopAction.Open),
         (LoopStatus.InProgress, Role.Annotator) => Actions(LoopAction.EditAnchorsAndMasks, LoopAction.Propagate, LoopAction.Submit),
-        (LoopStatus.UnderReview, Role.ExpertReviewer) => Actions(
-            LoopAction.Accept, LoopAction.Correct, LoopAction.Repropagate, LoopAction.Return, LoopAction.Approve),
+        (LoopStatus.UnderReview, Role.Annotator) => Actions(LoopAction.Accept, LoopAction.Correct, LoopAction.Repropagate),
+        (LoopStatus.UnderReview, Role.Manager) => Actions(LoopAction.Return, LoopAction.Approve),
         (LoopStatus.ReturnedForCorrection, Role.Annotator) => Actions(LoopAction.Reopen),
-        (LoopStatus.Approved, Role.Manager or Role.ExpertReviewer) => Actions(LoopAction.Export),
+        (LoopStatus.Approved, Role.Manager) => Actions(LoopAction.Export),
         _ => Actions(),
     };
 
@@ -152,16 +155,28 @@ public sealed class CineLoop
         EnsureStatus(LoopStatus.InProgress, "edited");
     }
 
-    /// <summary>Accept, correct and re-propagate: the task's Expert Reviewer, while the loop is Under review (E09 once approved).</summary>
+    /// <summary>Accept, correct and re-propagate: the task's Annotator, while the loop is Under review (E09 once approved).</summary>
     public void EnsureReviewableBy(User user, AnnotationTask task)
     {
-        EnsureActor(user, task, task.ReviewerId);
+        EnsureActor(user, task, task.AnnotatorId);
         if (Status == LoopStatus.Approved)
         {
             throw DomainException.ReadOnly(Status);
         }
 
         EnsureStatus(LoopStatus.UnderReview, "reviewed");
+    }
+
+    /// <summary>Return and approve: a Manager, while the loop is Under review (E09 once approved; DECISIONS 37).</summary>
+    public void EnsureApprovableBy(User user, AnnotationTask task)
+    {
+        EnsureManager(user, task);
+        if (Status == LoopStatus.Approved)
+        {
+            throw DomainException.ReadOnly(Status);
+        }
+
+        EnsureStatus(LoopStatus.UnderReview, "approved or returned");
     }
 
     /// <summary>The Annotator submits: In progress → Under review, writing Submitted version vN.</summary>
@@ -175,12 +190,12 @@ public sealed class CineLoop
         return version;
     }
 
-    /// <summary>The reviewer returns the set with a reason: Under review → Returned for correction. No version is written.</summary>
-    public LoopReturn Return(User reviewer, AnnotationTask task, string reason, DateTimeOffset at)
+    /// <summary>The Manager returns the set with a reason: Under review → Returned for correction. No version is written.</summary>
+    public LoopReturn Return(User manager, AnnotationTask task, string reason, DateTimeOffset at)
     {
-        EnsureActor(reviewer, task, task.ReviewerId);
+        EnsureManager(manager, task);
         EnsureStatus(LoopStatus.UnderReview, "returned");
-        var loopReturn = new LoopReturn(Id, LatestVersion, reason, reviewer.Id, at);
+        var loopReturn = new LoopReturn(Id, LatestVersion, reason, manager.Id, at);
         Status = LoopStatus.ReturnedForCorrection;
         return loopReturn;
     }
@@ -193,18 +208,31 @@ public sealed class CineLoop
         Status = LoopStatus.InProgress;
     }
 
-    /// <summary>The reviewer approves: Under review → Approved, writing Approved version vN+1 = vN plus the review revisions. Final.</summary>
-    public AnnotationSetVersion Approve(User reviewer, AnnotationTask task, DateTimeOffset at)
+    /// <summary>The Manager approves: Under review → Approved, writing Approved version vN+1 = vN plus the review revisions. Final.</summary>
+    public AnnotationSetVersion Approve(User manager, AnnotationTask task, DateTimeOffset at)
     {
-        EnsureActor(reviewer, task, task.ReviewerId);
+        EnsureManager(manager, task);
         EnsureStatus(LoopStatus.UnderReview, "approved");
-        var version = AnnotationSetVersion.Approved(Id, LatestVersion + 1, LatestVersion, reviewer.Id, at);
+        var version = AnnotationSetVersion.Approved(Id, LatestVersion + 1, LatestVersion, manager.Id, at);
         LatestVersion = version.Number;
         Status = LoopStatus.Approved;
         return version;
     }
 
     private static HashSet<LoopAction> Actions(params LoopAction[] actions) => [.. actions];
+
+    private void EnsureManager(User user, AnnotationTask task)
+    {
+        if (TaskId != task.Id)
+        {
+            throw DomainException.Invalid($"{Name} is not part of the task {task.Name}.");
+        }
+
+        if (!user.IsActive || user.Role != Role.Manager)
+        {
+            throw DomainException.RoleNotAllowed(user.IsActive ? "Only a Manager can do this." : "The account is suspended.");
+        }
+    }
 
     private void EnsureActor(User user, AnnotationTask task, Guid requiredUserId)
     {
@@ -220,9 +248,7 @@ public sealed class CineLoop
 
         if (user.Id != requiredUserId)
         {
-            throw DomainException.RoleNotAllowed(requiredUserId == task.AnnotatorId
-                ? "Only the task's Annotator can do this."
-                : "Only the task's Expert Reviewer can do this.");
+            throw DomainException.RoleNotAllowed("Only the task's Annotator can do this.");
         }
     }
 

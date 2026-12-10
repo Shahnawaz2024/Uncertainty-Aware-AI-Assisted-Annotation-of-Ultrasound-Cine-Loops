@@ -147,9 +147,9 @@ public class ReviewJobAndExportTests
         var s = TestData.LoopInTask();
         s.Loop.Open(s.Annotator, s.Task);
         s.Loop.Submit(s.Annotator, s.Task, TestData.Now);
-        s.Loop.Approve(s.Reviewer, s.Task, TestData.Now);
+        s.Loop.Approve(s.Manager, s.Task, TestData.Now);
 
-        var error = TestData.Fails(() => s.Loop.EnsureReviewableBy(s.Reviewer, s.Task));
+        var error = TestData.Fails(() => s.Loop.EnsureReviewableBy(s.Annotator, s.Task));
 
         Assert.Equal((ErrorCode.E09, "This cine loop is read-only."), (error.Code, error.Message));
     }

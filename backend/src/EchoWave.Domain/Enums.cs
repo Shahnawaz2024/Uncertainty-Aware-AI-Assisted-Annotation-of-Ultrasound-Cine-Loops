@@ -1,11 +1,13 @@
 namespace EchoWave.Domain;
 
-/// <summary>The three roles of the platform (LLD 2.1).</summary>
+/// <summary>
+/// The two roles of the platform (DECISIONS 37; LLD 2.1 had three). The Annotator also checks the flagged frames of
+/// their own loops, and the Manager approves or returns them and exports.
+/// </summary>
 public enum Role
 {
     Manager,
     Annotator,
-    ExpertReviewer,
 }
 
 /// <summary>The one structure a task annotates. The values are the CAMUS labels.</summary>
@@ -167,11 +169,7 @@ public static class EnumText
     };
 
     /// <summary>The role as the screens and messages show it.</summary>
-    public static string Display(this Role role) => role switch
-    {
-        Role.ExpertReviewer => "Expert Reviewer",
-        _ => role.ToString(),
-    };
+    public static string Display(this Role role) => role.ToString();
 
     /// <summary>The CAMUS label k of a structure: binary mask = (label == k) * 255.</summary>
     public static int CamusLabel(this TargetStructure structure) => (int)structure;

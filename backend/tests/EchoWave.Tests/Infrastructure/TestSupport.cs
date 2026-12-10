@@ -243,7 +243,7 @@ public sealed class FakePropagationService(int width, int height) : IPropagation
 }
 
 /// <summary>A loop of 10 frames (32 x 24) in an LV-cavity task, opened, with anchors 0, 5 and 9 drawn by hand.</summary>
-internal sealed record SeededLoop(User Annotator, User Reviewer, Dataset Dataset, AnnotationTask Task, CineLoop Loop, int[] Anchors)
+internal sealed record SeededLoop(User Annotator, User Manager, Dataset Dataset, AnnotationTask Task, CineLoop Loop, int[] Anchors)
 {
     public const int Width = 32;
     public const int Height = 24;
@@ -255,13 +255,13 @@ internal sealed record SeededLoop(User Annotator, User Reviewer, Dataset Dataset
         var now = TestData.Now;
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var annotator = new User($"annotator-{suffix}", "Annotator", Role.Annotator, "hash", now);
-        var reviewer = new User($"reviewer-{suffix}", "Expert Reviewer", Role.ExpertReviewer, "hash", now);
+        var manager = new User($"manager-{suffix}", "Manager", Role.Manager, "hash", now);
         var dataset = new Dataset($"Dataset {suffix}", null, now);
-        var task = AnnotationTask.Create(dataset, "LV cavity", TargetStructure.LVCavity, AnnotationType.Mask, annotator, reviewer, now);
+        var task = AnnotationTask.Create(dataset, "LV cavity", TargetStructure.LVCavity, AnnotationType.Mask, annotator, now);
         var loop = new CineLoop(dataset.Id, $"loop-{suffix}", "loops/x/source/loop.nii.gz", Convert.ToHexStringLower(Guid.NewGuid().ToByteArray()) + new string('0', 32), FrameCount, Width, Height, null, now);
         loop.AssignTo(task);
         loop.Open(annotator, task);
-        db.Users.AddRange(annotator, reviewer);
+        db.Users.AddRange(annotator, manager);
         db.Datasets.Add(dataset);
         db.Tasks.Add(task);
         db.CineLoops.Add(loop);
@@ -283,7 +283,7 @@ internal sealed record SeededLoop(User Annotator, User Reviewer, Dataset Dataset
         }
 
         await db.SaveChangesAsync();
-        return new SeededLoop(annotator, reviewer, dataset, task, loop, anchors);
+        return new SeededLoop(annotator, manager, dataset, task, loop, anchors);
     }
 
     public PropagationJob QueueJob(IAppDbContext db) =>

@@ -13,11 +13,12 @@ every frame's stored mask, U, R and flag, and prints each frame's Dice against t
 With --report DIR it also writes a review report (outlines of every frame, a score chart and report.md) that
 VS Code opens as a preview.
 
-With --review --report DIR the script submits version 1 and prompts an independent reviewer for each decision
-in the API queue's order. It then approves, exports, and scores the exact same non-anchor frame indices.
+With --review --report DIR the script submits version 1 and prompts a person for each decision on a flagged frame,
+in the API queue's order, as the task's Annotator (who checks the flagged frames, DECISIONS 37). The Manager then
+approves and exports, and the script scores the exact same non-anchor frame indices.
 
-Passwords come from ECHOWAVE_MANAGER_PASSWORD, ECHOWAVE_ANNOTATOR_PASSWORD and ECHOWAVE_REVIEWER_PASSWORD, or from
-the API's user secrets (Seed:Passwords:Manager, :Annotator and :Reviewer). Exits with 1 if a check fails.
+Passwords come from ECHOWAVE_MANAGER_PASSWORD and ECHOWAVE_ANNOTATOR_PASSWORD, or from the API's user secrets
+(Seed:Passwords:Manager and :Annotator). Exits with 1 if a check fails.
 """
 
 import argparse
@@ -155,7 +156,7 @@ def main() -> None:
     users = {u["username"]: u["id"] for u in check(manager.get("/api/users"), 200)}
     task = check(manager.post("/api/tasks", json={
         "datasetId": dataset["id"], "name": f"{args.structure} {args.patient} {args.view}", "targetStructure": args.structure,
-        "annotationType": "Mask", "annotatorId": users["annotator"], "reviewerId": users["reviewer"], "loopIds": [loop["id"]],
+        "annotationType": "Mask", "annotatorId": users["annotator"], "loopIds": [loop["id"]],
         "thresholdOverride": args.threshold,
     }), 201)
     threshold = task["effectiveThreshold"]
@@ -337,20 +338,20 @@ def review_and_export(args: argparse.Namespace, manager: httpx2.Client, annotato
                       rows: list[dict[str, Any]], truth: np.ndarray, model: dict[str, Any],
                       threshold: float, failures: list[str]) -> None:
     """Milestone M5 on real data: submit, correct, reject and re-propagate, accept, approve, export, check the ZIP."""
-    reviewer = sign_in(args.url, "reviewer", "Reviewer")
+    checker = annotator  # the task's Annotator checks the flagged frames; the Manager approves (DECISIONS 37)
     loop_url = f"/api/cine-loops/{loop['id']}"
     print("\nreview:")
     v1 = check(annotator.post(f"{loop_url}/submissions"), 201)
     print(f"  submitted version {v1['number']} by {v1['createdBy']['displayName']}")
-    queue = check(reviewer.get(f"{loop_url}/review-queue"), 200)
+    queue = check(checker.get(f"{loop_url}/review-queue"), 200)
     print(f"  queue: {queue['toReview']} to review, lowest score first {[f['index'] for f in queue['pending']][:8]}...")
 
-    actions = review_pending(reviewer, loop_url)
-    completeness = check(reviewer.get(f"{loop_url}/completeness"), 200)
+    actions = review_pending(checker, loop_url)
+    completeness = check(manager.get(f"{loop_url}/completeness"), 200)
     if not completeness["canApprove"]:
         failures.append(f"approval blocked: {[c['message'] for c in completeness['checks'] if c['status'] == 'Failed']}")
         return
-    v2 = check(reviewer.post(f"{loop_url}/approval"), 201)
+    v2 = check(manager.post(f"{loop_url}/approval"), 201)
     versions = [(v["number"], v["kind"]) for v in check(manager.get(f"{loop_url}/versions"), 200)]
     print(f"  approved version {v2['number']}; versions {versions}")
     if versions != [(1, "Submitted"), (2, "Approved")]:

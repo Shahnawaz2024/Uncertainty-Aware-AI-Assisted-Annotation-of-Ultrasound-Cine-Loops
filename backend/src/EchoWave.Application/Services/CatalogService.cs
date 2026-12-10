@@ -95,13 +95,12 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         return await Loops.ViewAsync(db, loop, ct);
     }
 
-    /// <summary>A Pending task with its loops. The Annotator and the Expert Reviewer must be active and different (LLD 9.4).</summary>
+    /// <summary>A Pending task with its loops and its Annotator, who also checks the flagged frames (DECISIONS 37).</summary>
     public async Task<TaskView> CreateTaskAsync(User actor, CreateTaskCommand command, CancellationToken ct)
     {
         Access.RequireRole(actor, Role.Manager);
         var dataset = await db.Datasets.SingleOrDefaultAsync(d => d.Id == command.DatasetId, ct) ?? throw DomainException.NotFound("The dataset");
         var annotator = await db.Users.SingleOrDefaultAsync(u => u.Id == command.AnnotatorId, ct) ?? throw DomainException.NotFound("The Annotator");
-        var reviewer = await db.Users.SingleOrDefaultAsync(u => u.Id == command.ReviewerId, ct) ?? throw DomainException.NotFound("The Expert Reviewer");
         var loopIds = (command.LoopIds ?? []).Distinct().ToArray();
         if (loopIds.Length == 0)
         {
@@ -109,7 +108,7 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         }
 
         var task = AnnotationTask.Create(
-            dataset, command.Name, command.TargetStructure, command.AnnotationType, annotator, reviewer, clock.GetUtcNow(), command.ThresholdOverride, command.DueDate);
+            dataset, command.Name, command.TargetStructure, command.AnnotationType, annotator, clock.GetUtcNow(), command.ThresholdOverride, command.DueDate);
         var loops = await db.CineLoops.Where(l => loopIds.Contains(l.Id)).ToListAsync(ct);
         if (loops.Count != loopIds.Length)
         {
@@ -127,13 +126,13 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
         return View(task, dataset, loops.Select(l => l.Id).ToList());
     }
 
-    /// <summary>The Manager sees every task; Annotators and Expert Reviewers see only their own (TC-EW-UT02).</summary>
+    /// <summary>The Manager sees every task; an Annotator sees only their own (TC-EW-UT02).</summary>
     public async Task<IReadOnlyList<TaskView>> ListTasksAsync(User actor, CancellationToken ct)
     {
         var query = db.Tasks.AsQueryable();
         if (actor.Role != Role.Manager)
         {
-            query = query.Where(t => t.AnnotatorId == actor.Id || t.ReviewerId == actor.Id);
+            query = query.Where(t => t.AnnotatorId == actor.Id);
         }
 
         var tasks = await query.OrderBy(t => t.CreatedAt).ToListAsync(ct);
@@ -146,7 +145,7 @@ public sealed class CatalogService(IAppDbContext db, IArtifactStore store, IImag
 
     private static TaskView View(AnnotationTask t, Dataset dataset, IReadOnlyList<Guid> loopIds) => new(
         t.Id, t.DatasetId, t.Name, t.TargetStructure, t.AnnotationType, t.ThresholdOverride, t.EffectiveThreshold(dataset),
-        t.AnnotatorId, t.ReviewerId, t.Status, t.DueDate, loopIds);
+        t.AnnotatorId, t.Status, t.DueDate, loopIds);
 
     private async Task<(IReadOnlyList<byte[]> Frames, int Width, int Height, string SourceHash, double? FrameRate)> DecodeAsync(
         IReadOnlyList<UploadedFile> files, CancellationToken ct)

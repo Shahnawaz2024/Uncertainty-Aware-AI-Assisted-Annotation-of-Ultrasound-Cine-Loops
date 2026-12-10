@@ -39,17 +39,17 @@ public sealed class CineLoopReviewController(
     [HttpGet("{id:guid}/review-queue")]
     public async Task<ReviewQueueView> ReviewQueue(Guid id, CancellationToken ct) => await review.QueueAsync(await ActorAsync(ct), id, ct);
 
-    /// <summary>Accept (200) or reject and re-propagate (202 with the job) one frame (Expert Reviewer).</summary>
+    /// <summary>Accept (200) or reject and re-propagate (202 with the job) one frame (the task's Annotator, Under review).</summary>
     [HttpPost("{id:guid}/frames/{frame:int}/decision")]
-    [Authorize(Roles = "ExpertReviewer")]
+    [Authorize(Roles = "Annotator")]
     [Consumes("application/json")]
     [Idempotent]
     public async Task<IActionResult> Decide(Guid id, int frame, DecisionRequest request, CancellationToken ct) =>
         await DecideAsync(id, frame, request.Decision, null, ct);
 
-    /// <summary>Correct one frame (Expert Reviewer): form field decision=correct and the mask PNG in the field mask.</summary>
+    /// <summary>Correct one frame (the task's Annotator, Under review): form field decision=correct and the mask PNG in the field mask.</summary>
     [HttpPost("{id:guid}/frames/{frame:int}/decision")]
-    [Authorize(Roles = "ExpertReviewer")]
+    [Authorize(Roles = "Annotator")]
     [Consumes("multipart/form-data")]
     [Idempotent]
     [RequestSizeLimit(Limits.MaskBytes)]
@@ -66,9 +66,9 @@ public sealed class CineLoopReviewController(
         return await DecideAsync(id, frame, decision, png, ct);
     }
 
-    /// <summary>Return the set to the Annotator with a reason of 10 to 1000 characters (Expert Reviewer). No version is written.</summary>
+    /// <summary>Return the set to the Annotator with a reason of 10 to 1000 characters (Manager). No version is written.</summary>
     [HttpPost("{id:guid}/returns")]
-    [Authorize(Roles = "ExpertReviewer")]
+    [Authorize(Roles = "Manager")]
     [Idempotent]
     public async Task<ActionResult<ReturnView>> Return(Guid id, ReturnRequest request, CancellationToken ct)
     {
@@ -79,9 +79,9 @@ public sealed class CineLoopReviewController(
     [HttpGet("{id:guid}/returns")]
     public async Task<IReadOnlyList<ReturnView>> Returns(Guid id, CancellationToken ct) => await review.ReturnsAsync(await ActorAsync(ct), id, ct);
 
-    /// <summary>Approve (Expert Reviewer): writes Approved version vN+1 and locks the loop. 409 E10 lists the failing checks.</summary>
+    /// <summary>Approve (Manager): writes Approved version vN+1 and locks the loop. 409 E10 lists the failing checks.</summary>
     [HttpPost("{id:guid}/approval")]
-    [Authorize(Roles = "ExpertReviewer")]
+    [Authorize(Roles = "Manager")]
     [Idempotent]
     public async Task<ActionResult<VersionView>> Approve(Guid id, CancellationToken ct)
     {

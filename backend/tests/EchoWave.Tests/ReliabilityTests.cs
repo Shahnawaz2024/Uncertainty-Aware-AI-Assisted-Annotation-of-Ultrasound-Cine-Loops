@@ -145,7 +145,7 @@ public class ReliabilityTests
         var dataset = TestData.NewDataset();
         dataset.SetThreshold(TargetStructure.Myocardium, 0.70);
         var task = AnnotationTask.Create(
-            dataset, "Myocardium", TargetStructure.Myocardium, AnnotationType.Mask, TestData.NewAnnotator(), TestData.NewReviewer(), TestData.Now);
+            dataset, "Myocardium", TargetStructure.Myocardium, AnnotationType.Mask, TestData.NewAnnotator(), TestData.Now);
 
         Assert.Equal(0.70, task.EffectiveThreshold(dataset));
         task.OverrideThreshold(0.65);

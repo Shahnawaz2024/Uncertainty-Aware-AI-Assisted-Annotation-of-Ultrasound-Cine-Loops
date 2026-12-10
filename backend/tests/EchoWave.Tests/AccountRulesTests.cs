@@ -45,12 +45,12 @@ public class AccountRulesTests
     }
 
     [Fact]
-    public void UT01_an_Annotator_without_unfinished_tasks_can_become_an_Expert_Reviewer()
+    public void UT01_an_Annotator_without_unfinished_tasks_can_become_a_Manager()
     {
         var annotator = TestData.NewAnnotator();
 
-        AccountRules.EnsureCanChangeRole(annotator, Role.ExpertReviewer, 1, unfinishedTasks: 0);
-        var error = TestData.Fails(() => AccountRules.EnsureCanChangeRole(annotator, Role.ExpertReviewer, 1, unfinishedTasks: 2));
+        AccountRules.EnsureCanChangeRole(annotator, Role.Manager, 1, unfinishedTasks: 0);
+        var error = TestData.Fails(() => AccountRules.EnsureCanChangeRole(annotator, Role.Manager, 1, unfinishedTasks: 2));
 
         Assert.Equal((ErrorCode.E02, ErrorKind.Conflict), (error.Code, error.Kind));
         Assert.Equal("Annotator is the Annotator of 2 unfinished tasks; finish or reassign them before changing the role.", error.Message);

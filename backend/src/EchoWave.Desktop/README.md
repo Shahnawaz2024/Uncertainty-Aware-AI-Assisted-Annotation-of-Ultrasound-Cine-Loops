@@ -1,46 +1,26 @@
-# EchoWave Frontend Prototype
+# EchoWave desktop client
 
-C# / .NET 8 / WPF frontend based on the EchoWave Rev. 2 wireframes.
+C# / .NET 10 / WPF client of the EchoWave API. It calls only the API (`ApiClient.cs`), with a JWT from sign-in.
 
-## Run in VS Code
+## Run
 
-1. Install the .NET 8 SDK.
-2. Install the Microsoft **C# Dev Kit** extension in VS Code.
-3. Open this folder.
-4. In the terminal run:
+Start PostgreSQL, the inference service and the API first (repository README, "How to run"), then:
 
 ```powershell
-dotnet restore
-dotnet build
-dotnet run
+dotnet run --project backend/src/EchoWave.Desktop
 ```
 
-## Demo accounts
+The client uses `http://localhost:5278/api/`; set `ECHOWAVE_API_URL` to use another API.
+
+## Accounts
 
 | Username | Role | Landing screen |
 |---|---|---|
-| `a.karim` | Manager | Datasets & tasks |
-| `l.fatima` | Annotator | My tasks |
-| `n.more` | Expert Reviewer | My reviews |
+| `manager` | Manager | Datasets & tasks |
+| `annotator` | Annotator | My tasks |
 
-The prototype accepts any password.
+Passwords are the API's user secrets `Seed:Passwords:Manager` and `:Annotator`. Two roles (DECISIONS 37): the Annotator
+also checks the flagged frames of their own loops; the Manager approves or returns loops and exports.
 
-## Main improvements in this version
-
-- Removed the role selector from Sign In. Role comes from the account.
-- Added working frame navigation in the annotation workspace.
-- Added anchor add/remove behaviour.
-- Added manual anchor annotation state and propagation gate.
-- Added working quality-check → submit workflow.
-- Added flagged-frame selection.
-- Added reviewer correction and accept actions.
-- Added review completion tracking.
-- Added re-propagation demo flow.
-- Added completeness gate before approval.
-- Export stays disabled until approval.
-- Added back/navigation actions.
-- Added `FRONTEND_WORKFLOW.md` explaining what happens after each click.
-
-## Backend
-
-The UI currently uses mock data so it can be demonstrated without the backend. `ApiClient.cs` is the integration point for the existing ASP.NET Core Web API.
+[`FRONTEND_WORKFLOW.md`](FRONTEND_WORKFLOW.md) explains what each screen and button does; [`API_INTEGRATION.md`](API_INTEGRATION.md)
+maps the screens to API calls.

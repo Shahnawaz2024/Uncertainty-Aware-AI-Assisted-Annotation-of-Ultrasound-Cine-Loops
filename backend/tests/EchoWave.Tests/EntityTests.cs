@@ -9,22 +9,19 @@ public class EntityTests
     private static readonly DateTimeOffset Now = TestData.Now;
 
     [Fact]
-    public void UT02_a_task_needs_an_active_annotator_and_a_different_active_reviewer()
+    public void UT02_a_task_needs_an_active_annotator()
     {
         var dataset = TestData.NewDataset();
         var annotator = TestData.NewAnnotator();
-        var reviewer = TestData.NewReviewer();
 
-        var task = AnnotationTask.Create(dataset, "LV cavity", TargetStructure.LVCavity, AnnotationType.Mask, annotator, reviewer, Now);
-        Assert.Equal(AnnotationTaskStatus.Pending, task.Status);
+        var task = AnnotationTask.Create(dataset, "LV cavity", TargetStructure.LVCavity, AnnotationType.Mask, annotator, Now);
+        Assert.Equal((AnnotationTaskStatus.Pending, annotator.Id), (task.Status, task.AnnotatorId));
 
         TestData.Fails(() => AnnotationTask.Create(
-            dataset, "Same person", TargetStructure.LVCavity, AnnotationType.Mask, annotator, annotator, Now));
+            dataset, "A manager", TargetStructure.LVCavity, AnnotationType.Mask, TestData.NewManager(), Now));
+        annotator.Suspend();
         TestData.Fails(() => AnnotationTask.Create(
-            dataset, "No reviewer", TargetStructure.LVCavity, AnnotationType.Mask, annotator, TestData.NewAnnotator("second"), Now));
-        reviewer.Suspend();
-        TestData.Fails(() => AnnotationTask.Create(
-            dataset, "Suspended reviewer", TargetStructure.LVCavity, AnnotationType.Mask, annotator, reviewer, Now));
+            dataset, "Suspended annotator", TargetStructure.LVCavity, AnnotationType.Mask, annotator, Now));
     }
 
     [Fact]
@@ -32,7 +29,7 @@ public class EntityTests
     {
         TestData.Fails(() => AnnotationTask.Create(
             TestData.NewDataset(), "LV cavity", TargetStructure.LVCavity, AnnotationType.Mask,
-            TestData.NewAnnotator(), TestData.NewReviewer(), Now, thresholdOverride: 1.5));
+            TestData.NewAnnotator(), Now, thresholdOverride: 1.5));
     }
 
     [Fact]
@@ -52,7 +49,7 @@ public class EntityTests
     public void AN02_an_roi_box_task_does_not_propagate()
     {
         var task = AnnotationTask.Create(
-            TestData.NewDataset(), "ROI", TargetStructure.LVCavity, AnnotationType.RoiBox, TestData.NewAnnotator(), TestData.NewReviewer(), Now);
+            TestData.NewDataset(), "ROI", TargetStructure.LVCavity, AnnotationType.RoiBox, TestData.NewAnnotator(), Now);
 
         Assert.False(task.UsesPropagation);
     }

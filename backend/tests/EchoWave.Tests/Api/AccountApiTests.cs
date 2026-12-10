@@ -28,13 +28,13 @@ public sealed class AccountApiTests(ApiFactory factory) : ApiTestBase(factory), 
         using var asAnnotator = await SignInAsAsync(username, "first-password-1");
         await ReadAsync(await asAnnotator.GetAsync("/api/tasks"), HttpStatusCode.OK);
 
-        // Step 3: change its role to Expert Reviewer; a token with the old role stops working.
-        var edited = await ReadAsync(await manager.PatchAsJsonAsync($"/api/users/{id}", new { role = "ExpertReviewer", displayName = "Dr Kim" }), HttpStatusCode.OK);
-        Assert.Equal(("ExpertReviewer", "Dr Kim"), (edited.GetProperty("role").GetString(), edited.GetProperty("displayName").GetString()));
-        Assert.Equal("ExpertReviewer", (await ReadAsync(await manager.GetAsync($"/api/users/{id}"), HttpStatusCode.OK)).GetProperty("role").GetString());
+        // Step 3: change its role to Manager; a token with the old role stops working.
+        var edited = await ReadAsync(await manager.PatchAsJsonAsync($"/api/users/{id}", new { role = "Manager", displayName = "Dr Kim" }), HttpStatusCode.OK);
+        Assert.Equal(("Manager", "Dr Kim"), (edited.GetProperty("role").GetString(), edited.GetProperty("displayName").GetString()));
+        Assert.Equal("Manager", (await ReadAsync(await manager.GetAsync($"/api/users/{id}"), HttpStatusCode.OK)).GetProperty("role").GetString());
         await AssertErrorAsync(await asAnnotator.GetAsync("/api/tasks"), HttpStatusCode.Unauthorized, "E01", "Your role has changed. Sign in again.");
-        using var asReviewer = await SignInAsAsync(username, "first-password-1");
-        await ReadAsync(await asReviewer.GetAsync("/api/tasks"), HttpStatusCode.OK);
+        using var asManager = await SignInAsAsync(username, "first-password-1");
+        await ReadAsync(await asManager.GetAsync("/api/tasks"), HttpStatusCode.OK);
 
         // Step 4: suspend it; it cannot sign in, and its token is refused.
         var suspended = await ReadAsync(await manager.PostAsync($"/api/users/{id}/suspend", null), HttpStatusCode.OK);
@@ -42,7 +42,7 @@ public sealed class AccountApiTests(ApiFactory factory) : ApiTestBase(factory), 
         Assert.Equal(0, suspended.GetProperty("unfinishedTasks").GetArrayLength());
         await AssertErrorAsync(await Factory.CreateClient().PostAsJsonAsync("/api/auth/login", new { username, password = "first-password-1" }),
             HttpStatusCode.Unauthorized, "E01", "Username or password is incorrect.");
-        await AssertErrorAsync(await asReviewer.GetAsync("/api/tasks"), HttpStatusCode.Unauthorized, "E01", "Your account is not active. Sign in again.");
+        await AssertErrorAsync(await asManager.GetAsync("/api/tasks"), HttpStatusCode.Unauthorized, "E01", "Your account is not active. Sign in again.");
 
         // Reactivated, it signs in again; a reset password replaces the old one.
         Assert.False((await ReadAsync(await manager.PostAsync($"/api/users/{id}/reactivate", null), HttpStatusCode.OK)).GetProperty("isSuspended").GetBoolean());
@@ -91,10 +91,9 @@ public sealed class AccountApiTests(ApiFactory factory) : ApiTestBase(factory), 
             targetStructure = "LVCavity",
             annotationType = "Mask",
             annotatorId = IdOf(people.Annotator),
-            reviewerId = IdOf(people.Reviewer),
             loopIds = new[] { loop.GetProperty("id").GetGuid() },
         }), HttpStatusCode.Created);
-        await AssertErrorAsync(await manager.PatchAsJsonAsync($"/api/users/{IdOf(people.Annotator)}", new { role = "ExpertReviewer" }), HttpStatusCode.Conflict, "E02",
+        await AssertErrorAsync(await manager.PatchAsJsonAsync($"/api/users/{IdOf(people.Annotator)}", new { role = "Manager" }), HttpStatusCode.Conflict, "E02",
             "Annotator is the Annotator of 1 unfinished task; finish or reassign them before changing the role.");
         var renamed = await ReadAsync(await manager.PatchAsJsonAsync($"/api/users/{IdOf(people.Annotator)}", new { displayName = "Annotator Two" }), HttpStatusCode.OK);
         Assert.Equal(("Annotator Two", "Annotator"), (renamed.GetProperty("displayName").GetString(), renamed.GetProperty("role").GetString()));

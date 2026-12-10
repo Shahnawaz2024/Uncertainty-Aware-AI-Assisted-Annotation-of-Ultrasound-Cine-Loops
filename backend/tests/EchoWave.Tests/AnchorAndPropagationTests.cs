@@ -49,50 +49,96 @@ public class AnchorTests
     [InlineData(30, 3)]
     [InlineData(113, 12)]
     [InlineData(5, 2)]
-    public void A_loop_gets_one_anchor_per_10_frames_and_at_least_two(int frames, int anchors)
+    public void Without_change_scores_a_loop_gets_one_anchor_per_10_frames_and_at_least_two(int frames, int anchors)
     {
         Assert.Equal(anchors, AnchorProposal.Count(frames));
-    }
-
-    [Fact]
-    public void KF01_with_even_change_the_anchors_sit_in_the_middles_of_equal_parts()
-    {
-        var scores = Enumerable.Range(0, 20).Select(frame => frame == 0 ? 0.0 : 1.0).ToList();
-
-        Assert.Equal(new[] { 5, 15 }, AnchorProposal.Propose(scores));
         Assert.Equal(new[] { 5, 15 }, AnchorProposal.Even(20));
         Assert.Equal(new[] { 4, 13 }, AnchorProposal.Even(18));
     }
 
-    [Fact]
-    public void KF01_anchors_follow_the_change()
+    // Each frame's share of the change (frame 0 has none), and its motion: share x the loop's total motion.
+    private static (double[] Scores, double[] Motion) Change(double[] weights, double totalMotion)
     {
-        var scores = Enumerable.Range(0, 20).Select(frame => frame >= 15 ? 5.0 : 0.0).ToList(); // all motion in frames 15 to 19
+        var sum = weights.Sum();
+        var scores = weights.Select(w => sum > 0 ? w / sum : 0).ToArray();
+        return (scores, scores.Select(s => s * totalMotion).ToArray());
+    }
 
-        Assert.Equal(new[] { 16, 18 }, AnchorProposal.Propose(scores)); // where a quarter and three quarters of it have built up
+    private static double[] Steady(int frames) => Enumerable.Range(0, frames).Select(f => f == 0 ? 0.0 : 1.0).ToArray();
+
+    // The expected anchors and costs below come from services/inference/echowave_inference/anchors.py, so the two
+    // copies of the algorithm are checked against each other.
+    [Fact]
+    public void KF01_little_motion_needs_two_anchors_placed_in_the_middles_of_the_motion()
+    {
+        var (scores, motion) = Change(Steady(20), totalMotion: 1);
+
+        Assert.Equal(new[] { 4, 14 }, AnchorProposal.Propose(scores, motion, budget: 1.5));
     }
 
     [Fact]
-    public void KF01_a_still_loop_gets_evenly_spaced_anchors()
+    public void KF01_more_motion_needs_more_anchors_up_to_20_percent_of_the_frames()
     {
-        Assert.Equal(new[] { 5, 15 }, AnchorProposal.Propose(new double[20]));
-        Assert.Equal(new[] { 2, 7 }, AnchorProposal.Propose(Enumerable.Repeat(1.0, 10).ToList()));
+        var (scores, motion) = Change(Steady(20), totalMotion: 10);
+        var distances = AnchorProposal.Distances(scores, motion);
+
+        Assert.Equal(new[] { 4, 14 }, AnchorProposal.Optimal(distances, 2).Anchors);
+        Assert.Equal(1001.0 / 380, AnchorProposal.Cost(distances, 2), precision: 9); // 5 frames x (10 / 19 + 0.001 x 10 / 19)
+        Assert.Equal(new[] { 2, 9, 16 }, AnchorProposal.Optimal(distances, 3).Anchors);
+        Assert.Equal(3003.0 / 1900, AnchorProposal.Cost(distances, 3), precision: 9); // 3 frames
+        Assert.Equal(new[] { 2, 7, 12, 17 }, AnchorProposal.Propose(scores, motion, budget: 1.5)); // 3 anchors leave 1.58 > 1.5
+        var (fast, fastMotion) = Change(Steady(20), totalMotion: 30);
+        Assert.Equal(4, AnchorProposal.Propose(fast, fastMotion, budget: 1.5).Count); // the cap: 20% of 20 frames
+    }
+
+    [Fact]
+    public void KF01_anchors_follow_the_motion()
+    {
+        var (scores, motion) = Change(Enumerable.Range(0, 20).Select(f => f >= 15 ? 5.0 : 0.0).ToArray(), totalMotion: 1);
+
+        Assert.Equal(new[] { 15, 18 }, AnchorProposal.Propose(scores, motion, budget: 1.5)); // all motion in frames 15 to 19
+    }
+
+    [Fact]
+    public void KF01_a_still_loop_gets_two_evenly_spread_anchors()
+    {
+        Assert.Equal(new[] { 4, 14 }, AnchorProposal.Propose(new double[20], new double[20], budget: 1.5));
+        Assert.Equal(new[] { 2, 7 }, AnchorProposal.Propose(new double[10], new double[10], budget: 1.5));
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void KF01_a_20_frame_proposal_has_two_distinct_anchors_inside_the_loop(int seed)
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    [InlineData(3, 3)]
+    [InlineData(4, 3)]
+    public void KF01_no_other_set_of_anchors_leaves_a_frame_closer_to_its_anchor(int seed, int k)
     {
+        // Brute force over every set of k anchors of a 12-frame loop with random motion.
         var random = new Random(seed);
-        var scores = Enumerable.Range(0, 20).Select(frame => frame == 0 ? 0 : random.NextDouble()).ToList();
+        var weights = Enumerable.Range(0, 12).Select(f => f == 0 ? 0 : random.NextDouble()).ToArray();
+        var (scores, motion) = Change(weights, totalMotion: 6);
+        var d = AnchorProposal.Distances(scores, motion);
+        double CostOf(int[] anchors) => Enumerable.Range(0, d.Count).Where(f => !anchors.Contains(f)).Select(f =>
+            f < anchors[0] ? d[anchors[0]] - d[f]
+            : f > anchors[^1] ? d[f] - d[anchors[^1]]
+            : Math.Min(d[f] - d[anchors.Last(a => a < f)], d[anchors.First(a => a > f)] - d[f])).DefaultIfEmpty(0).Max();
+        IEnumerable<int[]> Sets(int start, int left) => left == 0 ? [[]]
+            : Enumerable.Range(start, d.Count - start).SelectMany(first => Sets(first + 1, left - 1).Select(rest => (int[])[first, .. rest]));
 
-        var anchors = AnchorProposal.Propose(scores);
+        var best = Sets(0, k).Min(CostOf);
+        var (anchors, cost) = AnchorProposal.Optimal(d, k);
 
-        Assert.Equal(2, anchors.Count);
-        Assert.True(anchors[0] < anchors[1]);
-        Assert.All(anchors, frame => Assert.InRange(frame, 0, 19));
+        Assert.Equal(best, cost, precision: 9);
+        Assert.Equal(best, CostOf([.. anchors]), precision: 9);
+        Assert.Equal(k, anchors.Distinct().Count());
+    }
+
+    [Fact]
+    public void KF01_scores_and_motion_must_cover_every_frame_and_be_0_or_more()
+    {
+        TestData.Fails(() => AnchorProposal.Propose([0, 1, 2], [0, 1]));
+        TestData.Fails(() => AnchorProposal.Propose([0, -1, 2], [0, 1, 2]));
+        TestData.Fails(() => AnchorProposal.Propose([0, 1, 2], [0, double.NaN, 2]));
     }
 
     [Fact]

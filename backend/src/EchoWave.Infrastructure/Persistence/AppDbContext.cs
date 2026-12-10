@@ -92,13 +92,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             e.ToTable("annotation_tasks", t =>
             {
-                t.HasCheckConstraint("ck_annotation_tasks_annotator_is_not_reviewer", "annotator_id <> reviewer_id");
                 t.HasCheckConstraint("ck_annotation_tasks_threshold_override", "threshold_override IS NULL OR " + Between("threshold_override"));
             });
             e.Property(x => x.Id).ValueGeneratedNever();
             e.HasOne<Dataset>().WithMany().HasForeignKey(x => x.DatasetId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<User>().WithMany().HasForeignKey(x => x.AnnotatorId).OnDelete(DeleteBehavior.Restrict);
-            e.HasOne<User>().WithMany().HasForeignKey(x => x.ReviewerId).OnDelete(DeleteBehavior.Restrict);
         });
 
         model.Entity<CineLoop>(e =>

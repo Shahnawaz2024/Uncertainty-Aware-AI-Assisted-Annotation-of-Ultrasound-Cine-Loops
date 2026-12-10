@@ -32,7 +32,6 @@ public sealed record TaskView(
     double? ThresholdOverride,
     double EffectiveThreshold,
     Guid AnnotatorId,
-    Guid ReviewerId,
     AnnotationTaskStatus Status,
     DateOnly? DueDate,
     IReadOnlyList<Guid> LoopIds);
@@ -105,7 +104,6 @@ public sealed record CreateTaskCommand(
     TargetStructure TargetStructure,
     AnnotationType AnnotationType,
     Guid AnnotatorId,
-    Guid ReviewerId,
     double? ThresholdOverride,
     DateOnly? DueDate,
     IReadOnlyList<Guid> LoopIds);
@@ -210,8 +208,9 @@ public sealed record FrameChangeView(int Index, double Motion, double Appearance
 public sealed record IntervalShareView(int Start, int End, double Share);
 
 /// <summary>
-/// The proposed anchors (UC-13, DECISIONS 36): one per 10 frames (at least two, within 20% of the frames), each in the
-/// middle of an equal share of the loop's change. Nothing is saved: PUT .../anchors does that.
+/// The proposed anchors (UC-13, DECISIONS 36 and 38): the fewest (at least two, within 20% of the frames) that leave no
+/// frame more than the motion budget from the anchor it is filled in from, placed optimally. Nothing is saved: PUT
+/// .../anchors does that.
 /// </summary>
 public sealed record AnchorProposalView(
     Guid LoopId,

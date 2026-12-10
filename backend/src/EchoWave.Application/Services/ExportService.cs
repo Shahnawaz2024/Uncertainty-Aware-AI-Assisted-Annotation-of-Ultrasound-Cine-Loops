@@ -97,7 +97,6 @@ public sealed class ExportService(IAppDbContext db, IArtifactStore store, TimePr
             throw DomainException.Invalid("Name the cine loops, a task or a dataset to export: exactly one of loopIds, taskId and datasetId.");
         }
 
-        var reviewerOnly = actor.Role == Role.ExpertReviewer;
         if (request.LoopIds is { Count: > 0 } ids)
         {
             var wanted = ids.Distinct().ToList();
@@ -105,16 +104,6 @@ public sealed class ExportService(IAppDbContext db, IArtifactStore store, TimePr
             if (loops.Count != wanted.Count)
             {
                 throw DomainException.NotFound("A cine loop");
-            }
-
-            if (reviewerOnly)
-            {
-                var taskIds = loops.Select(l => l.TaskId).Distinct().ToList();
-                var mine = await db.Tasks.AsNoTracking().Where(t => taskIds.Contains(t.Id) && t.ReviewerId == actor.Id).Select(t => t.Id).ToListAsync(ct);
-                if (loops.Any(l => l.TaskId is not { } t || !mine.Contains(t)))
-                {
-                    throw DomainException.RoleNotAllowed("An Expert Reviewer can export only the cine loops of the tasks they review.");
-                }
             }
 
             var unapproved = loops.Where(l => l.Status != LoopStatus.Approved).ToList();
@@ -135,11 +124,6 @@ public sealed class ExportService(IAppDbContext db, IArtifactStore store, TimePr
         if (request.TaskId is { } taskId)
         {
             var task = await db.Tasks.AsNoTracking().SingleOrDefaultAsync(t => t.Id == taskId, ct) ?? throw DomainException.NotFound("The task");
-            if (reviewerOnly && task.ReviewerId != actor.Id)
-            {
-                throw DomainException.RoleNotAllowed("An Expert Reviewer can export only the tasks they review.");
-            }
-
             (scope, scopeId) = (ExportScope.Task, task.Id);
             candidates = await db.CineLoops.AsNoTracking().Where(l => l.TaskId == task.Id).ToListAsync(ct);
         }
@@ -153,11 +137,6 @@ public sealed class ExportService(IAppDbContext db, IArtifactStore store, TimePr
 
             (scope, scopeId) = (ExportScope.Dataset, datasetId);
             var query = db.CineLoops.AsNoTracking().Where(l => l.DatasetId == datasetId);
-            if (reviewerOnly)
-            {
-                query = query.Where(l => db.Tasks.Any(t => t.Id == l.TaskId && t.ReviewerId == actor.Id));
-            }
-
             candidates = await query.ToListAsync(ct);
         }
 
@@ -309,7 +288,7 @@ public sealed class ExportService(IAppDbContext db, IArtifactStore store, TimePr
 
     private async Task<ExportJob> LoadAsync(User actor, Guid exportId, CancellationToken ct)
     {
-        Access.RequireRole(actor, Role.Manager, Role.ExpertReviewer);
+        Access.RequireRole(actor, Role.Manager);
         var job = await db.ExportJobs.AsNoTracking().SingleOrDefaultAsync(j => j.Id == exportId, ct) ?? throw DomainException.NotFound("The export");
         if (actor.Role != Role.Manager && job.RequestedBy != actor.Id)
         {

@@ -58,7 +58,7 @@ public sealed class UsersController(AccountService accounts) : ApiController(acc
 {
     private readonly AccountService accountService = accounts;
 
-    /// <summary>All accounts, for choosing a task's Annotator and Expert Reviewer.</summary>
+    /// <summary>All accounts, for choosing a task's Annotator.</summary>
     [HttpGet]
     public async Task<IReadOnlyList<UserView>> List(CancellationToken ct) => await accountService.ListAsync(await ActorAsync(ct), ct);
 
@@ -148,7 +148,7 @@ public sealed class TasksController(AccountService accounts, CatalogService cata
         return Created($"/api/tasks/{task.Id}", task);
     }
 
-    /// <summary>The Manager sees all tasks; Annotators and Expert Reviewers see their own (My tasks).</summary>
+    /// <summary>The Manager sees all tasks; an Annotator sees their own (My tasks).</summary>
     [HttpGet]
     public async Task<IReadOnlyList<TaskView>> List(CancellationToken ct) => await catalog.ListTasksAsync(await ActorAsync(ct), ct);
 }
@@ -188,10 +188,10 @@ public sealed class CineLoopsController(
 
     /// <summary>
     /// Save a mask: the body is an 8-bit PNG at frame size, 0 background and 255 structure. A new revision. The Annotator
-    /// saves into the working set; the Expert Reviewer's save, while Under review, is a correction (a review revision).
+    /// saves into the working set while In progress; while Under review, the same save is a correction (a review revision).
     /// </summary>
     [HttpPut("{id:guid}/frames/{frame:int}/mask")]
-    [Authorize(Roles = "Annotator,ExpertReviewer")]
+    [Authorize(Roles = "Annotator")]
     [Consumes("image/png")]
     [RequestSizeLimit(Limits.MaskBytes)]
     public async Task<SavedMask> SaveMask(Guid id, int frame, CancellationToken ct)
@@ -199,7 +199,7 @@ public sealed class CineLoopsController(
         using var buffer = new MemoryStream();
         await Request.Body.CopyToAsync(buffer, ct);
         var actor = await ActorAsync(ct);
-        if (actor.Role == Role.ExpertReviewer)
+        if ((await queries.GetAsync(actor, id, ct)).Status == LoopStatus.UnderReview)
         {
             var corrected = await review.CorrectAsync(actor, id, frame, buffer.ToArray(), ct);
             return new SavedMask(frame, corrected.RevisionNo ?? 0);
@@ -242,7 +242,7 @@ public sealed class PropagationJobsController(AccountService accounts, Propagati
 
     /// <summary>Cancel between intervals; earlier masks stay current.</summary>
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Annotator,ExpertReviewer")]
+    [Authorize(Roles = "Annotator")]
     public async Task<JobView> Cancel(Guid id, CancellationToken ct) => await jobs.CancelAsync(await ActorAsync(ct), id, ct);
 }
 

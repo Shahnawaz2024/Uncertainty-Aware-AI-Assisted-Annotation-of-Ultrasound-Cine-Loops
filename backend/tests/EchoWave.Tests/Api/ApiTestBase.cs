@@ -19,16 +19,16 @@ public abstract class ApiTestBase(ApiFactory factory)
 
     protected ApiFactory Factory { get; } = factory;
 
-    /// <summary>Three new accounts, one per role, with a known password.</summary>
-    protected async Task<(string Manager, string Annotator, string Reviewer)> PeopleAsync()
+    /// <summary>Three new accounts with a known password: a Manager, an Annotator, and a second Annotator (Other) who is on no task.</summary>
+    protected async Task<(string Manager, string Annotator, string Other)> PeopleAsync()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
         using var scope = Factory.Services.CreateScope();
         var accounts = scope.ServiceProvider.GetRequiredService<AccountService>();
-        var people = ($"manager-{suffix}", $"annotator-{suffix}", $"reviewer-{suffix}");
+        var people = ($"manager-{suffix}", $"annotator-{suffix}", $"other-{suffix}");
         await accounts.EnsureUserAsync(people.Item1, "Manager", Role.Manager, Password, CancellationToken.None);
         await accounts.EnsureUserAsync(people.Item2, "Annotator", Role.Annotator, Password, CancellationToken.None);
-        await accounts.EnsureUserAsync(people.Item3, "Expert Reviewer", Role.ExpertReviewer, Password, CancellationToken.None);
+        await accounts.EnsureUserAsync(people.Item3, "Other Annotator", Role.Annotator, Password, CancellationToken.None);
         return people;
     }
 
@@ -100,13 +100,13 @@ public abstract class ApiTestBase(ApiFactory factory)
 
     // --- Setup -----------------------------------------------------------------------------------------------------
 
-    protected sealed record LoopSetup(HttpClient Manager, HttpClient Annotator, HttpClient Reviewer, Guid DatasetId, Guid TaskId, Guid LoopId) : IDisposable
+    /// <summary>The task's Annotator draws, propagates, submits and checks the flagged frames; the Manager approves or returns (DECISIONS 37).</summary>
+    protected sealed record LoopSetup(HttpClient Manager, HttpClient Annotator, Guid DatasetId, Guid TaskId, Guid LoopId) : IDisposable
     {
         public void Dispose()
         {
             Manager.Dispose();
             Annotator.Dispose();
-            Reviewer.Dispose();
         }
     }
 
@@ -121,7 +121,6 @@ public abstract class ApiTestBase(ApiFactory factory)
         var people = await PeopleAsync();
         var manager = await SignInAsync(people.Manager);
         var annotator = await SignInAsync(people.Annotator);
-        var reviewer = await SignInAsync(people.Reviewer);
         var dataset = await ReadAsync(await manager.PostAsJsonAsync("/api/datasets", new { name = $"Review {Guid.NewGuid():N}" }), HttpStatusCode.Created);
         var datasetId = dataset.GetProperty("id").GetGuid();
         var loop = await ReadAsync(await manager.PostAsync($"/api/datasets/{datasetId}/cine-loops", PngSequence(frameCount)), HttpStatusCode.Created);
@@ -135,7 +134,6 @@ public abstract class ApiTestBase(ApiFactory factory)
             targetStructure = "LVCavity",
             annotationType = "Mask",
             annotatorId = IdOf(people.Annotator),
-            reviewerId = IdOf(people.Reviewer),
             loopIds = new[] { loopId },
         }), HttpStatusCode.Created);
 
@@ -146,7 +144,7 @@ public abstract class ApiTestBase(ApiFactory factory)
             await ReadAsync(await PutMaskAsync(annotator, loopId, anchor, Images.Mask(32, 24)), HttpStatusCode.OK);
         }
 
-        var setup = new LoopSetup(manager, annotator, reviewer, datasetId, task.GetProperty("id").GetGuid(), loopId);
+        var setup = new LoopSetup(manager, annotator, datasetId, task.GetProperty("id").GetGuid(), loopId);
         if (propagate)
         {
             await PropagateAsync(setup);
@@ -170,14 +168,14 @@ public abstract class ApiTestBase(ApiFactory factory)
 
     protected async Task AcceptPendingAsync(LoopSetup s)
     {
-        foreach (var frame in Pending(await QueueAsync(s.Reviewer, s.LoopId)))
+        foreach (var frame in Pending(await QueueAsync(s.Annotator, s.LoopId)))
         {
-            await ReadAsync(await DecideAsync(s.Reviewer, s.LoopId, frame, "accept"), HttpStatusCode.OK);
+            await ReadAsync(await DecideAsync(s.Annotator, s.LoopId, frame, "accept"), HttpStatusCode.OK);
         }
     }
 
-    /// <summary>An Expert Reviewer who is not on the task.</summary>
-    protected async Task<HttpClient> OutsiderAsync() => await SignInAsync((await PeopleAsync()).Reviewer);
+    /// <summary>An Annotator who is not on the task.</summary>
+    protected async Task<HttpClient> OutsiderAsync() => await SignInAsync((await PeopleAsync()).Other);
 
     // --- Requests and replies --------------------------------------------------------------------------------------
 

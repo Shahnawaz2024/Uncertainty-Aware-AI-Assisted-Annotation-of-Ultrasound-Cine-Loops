@@ -11,7 +11,7 @@ namespace EchoWave.Application.Services;
 public sealed class ApprovalService(IAppDbContext db, IArtifactStore store, TimeProvider clock)
 {
     /// <summary>
-    /// The reviewer approves: the five checks run again (E10 with the failing checks), Approved version vN+1 = vN plus
+    /// The Manager approves (DECISIONS 37): the five checks run again (E10 with the failing checks), Approved version vN+1 = vN plus
     /// the review revisions is written with every decision, and the loop is locked. The task completes when all its
     /// loops are approved.
     /// </summary>
@@ -20,7 +20,7 @@ public sealed class ApprovalService(IAppDbContext db, IArtifactStore store, Time
         await using var transaction = await db.BeginTransactionAsync(ct);
         await db.LockLoopAsync(loopId, ct);
         var (loop, task) = await Loops.LoadWithTaskAsync(db, loopId, ct);
-        loop.EnsureReviewableBy(actor, task);
+        loop.EnsureApprovableBy(actor, task);
         var set = await Sets.LoadReviewAsync(db, store, loop, loop.LatestVersion, ct);
         Completeness.Evaluate(set.Input).EnsureCanApprove();
 

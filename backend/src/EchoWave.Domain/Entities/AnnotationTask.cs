@@ -2,7 +2,7 @@ using EchoWave.Domain.Quality;
 
 namespace EchoWave.Domain.Entities;
 
-/// <summary>A task (table annotation_tasks): one target structure, one Annotator and one Expert Reviewer.</summary>
+/// <summary>A task (table annotation_tasks): one target structure and one Annotator, who also checks the flagged frames (DECISIONS 37).</summary>
 public sealed class AnnotationTask
 {
     private AnnotationTask()
@@ -15,7 +15,6 @@ public sealed class AnnotationTask
         TargetStructure structure,
         AnnotationType type,
         Guid annotatorId,
-        Guid reviewerId,
         double? thresholdOverride,
         DateOnly? dueDate,
         DateTimeOffset createdAt)
@@ -25,7 +24,6 @@ public sealed class AnnotationTask
         TargetStructure = structure;
         AnnotationType = type;
         AnnotatorId = annotatorId;
-        ReviewerId = reviewerId;
         ThresholdOverride = thresholdOverride;
         DueDate = dueDate;
         CreatedAt = createdAt;
@@ -46,8 +44,6 @@ public sealed class AnnotationTask
 
     public Guid AnnotatorId { get; private set; }
 
-    public Guid ReviewerId { get; private set; }
-
     public AnnotationTaskStatus Status { get; private set; } = AnnotationTaskStatus.Pending;
 
     public DateOnly? DueDate { get; private set; }
@@ -57,31 +53,20 @@ public sealed class AnnotationTask
     /// <summary>Propagation fills in masks only. An ROI-box task is drawn by hand on every frame (TC-EW-AN02).</summary>
     public bool UsesPropagation => AnnotationType == AnnotationType.Mask;
 
-    /// <summary>A new, Pending task. The Annotator and the Expert Reviewer must be active and different people (LLD 9.4).</summary>
+    /// <summary>A new, Pending task. The Annotator must be an active Annotator.</summary>
     public static AnnotationTask Create(
         Dataset dataset,
         string name,
         TargetStructure structure,
         AnnotationType type,
         User annotator,
-        User reviewer,
         DateTimeOffset createdAt,
         double? thresholdOverride = null,
         DateOnly? dueDate = null)
     {
-        if (annotator.Id == reviewer.Id)
-        {
-            throw DomainException.Invalid("The Annotator and the Expert Reviewer must be different people.");
-        }
-
         if (annotator.Role != Role.Annotator || !annotator.IsActive)
         {
             throw DomainException.Invalid($"{annotator.Username} is not an active Annotator.");
-        }
-
-        if (reviewer.Role != Role.ExpertReviewer || !reviewer.IsActive)
-        {
-            throw DomainException.Invalid($"{reviewer.Username} is not an active Expert Reviewer.");
         }
 
         if (thresholdOverride is { } threshold)
@@ -90,7 +75,7 @@ public sealed class AnnotationTask
         }
 
         var taskName = Guard.Text(name, "The task name");
-        return new AnnotationTask(dataset.Id, taskName, structure, type, annotator.Id, reviewer.Id, thresholdOverride, dueDate, createdAt);
+        return new AnnotationTask(dataset.Id, taskName, structure, type, annotator.Id, thresholdOverride, dueDate, createdAt);
     }
 
     /// <summary>The task's override if it has one, else the dataset's threshold for the task's structure.</summary>

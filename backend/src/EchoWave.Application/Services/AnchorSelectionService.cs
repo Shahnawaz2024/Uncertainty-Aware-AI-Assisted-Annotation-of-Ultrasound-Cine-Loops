@@ -13,7 +13,7 @@ public sealed class AnchorSelectionService(IAppDbContext db, IChangeScoreService
 {
     /// <summary>
     /// Scores every frame's change with the inference service (E07 if it is not reachable) and proposes anchors with
-    /// AnchorProposal.Propose. Read-only: the Annotator reviews the proposal and saves anchors with PUT .../anchors.
+    /// AnchorProposal.Propose (the optimal placement, DECISIONS 38). Read-only: the Annotator reviews the proposal and saves anchors with PUT .../anchors.
     /// </summary>
     public async Task<AnchorProposalView> ProposeAsync(Domain.Entities.User actor, Guid loopId, CancellationToken ct)
     {
@@ -23,7 +23,7 @@ public sealed class AnchorSelectionService(IAppDbContext db, IChangeScoreService
 
         var result = await ScoreAsync(loop, ct);
         var scores = result.Frames.Select(f => f.Score).ToList();
-        var proposed = AnchorProposal.Propose(scores);
+        var proposed = AnchorProposal.Propose(scores, result.Frames.Select(f => f.Motion).ToList());
         var total = AnchorProposal.Change(scores, new FrameInterval(0, loop.LastFrame));
         var saved = await db.AnchorFrames.AsNoTracking().Where(a => a.LoopId == loop.Id).Select(a => a.FrameIndex).OrderBy(f => f).ToListAsync(ct);
         return new AnchorProposalView(
@@ -41,7 +41,7 @@ public sealed class AnchorSelectionService(IAppDbContext db, IChangeScoreService
     }
 
     /// <summary>
-    /// The anchors a loop starts with when it is first opened (DECISIONS 36): the proposal from its change scores, or,
+    /// The anchors a loop starts with when it is first opened (DECISIONS 36, 38): the proposal from its change scores, or,
     /// when the inference service cannot score it, the same number of evenly spaced anchors. Never fails for that reason.
     /// </summary>
     public async Task<IReadOnlyList<int>> InitialAnchorsAsync(Domain.Entities.CineLoop loop, CancellationToken ct)
@@ -49,7 +49,7 @@ public sealed class AnchorSelectionService(IAppDbContext db, IChangeScoreService
         try
         {
             var result = await ScoreAsync(loop, ct);
-            return AnchorProposal.Propose(result.Frames.Select(f => f.Score).ToList());
+            return AnchorProposal.Propose(result.Frames.Select(f => f.Score).ToList(), result.Frames.Select(f => f.Motion).ToList());
         }
         catch (DomainException error) when (error.Code == ErrorCode.E07)
         {
