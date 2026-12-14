@@ -64,7 +64,7 @@ public static class AnchorProposal
     /// <summary>
     /// No frame should lie further than this from the anchor it is propagated from, in motion pixels of a 128 x 128 frame.
     /// Chosen on CAMUS validation by a rule fixed beforehand (2.395, rounded; DECISIONS 38). CAMUS half cycles move about
-    /// 5.9 motion pixels in all, so nearly all of them get 2 anchors; longer or uneven loops get more where they move.
+    /// 6.9 motion pixels in all (median), so nearly all of them get 2 anchors; longer or uneven loops get more where they move.
     /// </summary>
     public const double MotionBudget = 2.4;
 

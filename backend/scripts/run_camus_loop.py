@@ -2,7 +2,7 @@
 
     python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity
     python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video   # the MP4 from make_videos.py
-    python backend/scripts/run_camus_loop.py --review --report outputs/review           # then review, approve, export
+    python backend/scripts/run_camus_loop.py --review --threshold 0.80 --report outputs/review   # then review, approve, export
 
 Needs the inference service (python -m echowave_inference) and the API
 (dotnet run --project backend/src/EchoWave.Api --launch-profile http) running. As the Manager it creates a dataset,
