@@ -2,9 +2,10 @@
 
 Capstone project of Team EchoWave (Woosong University) with Samsung R&D Institute Bangladesh.
 An Annotator draws one structure (LV cavity, myocardium or left atrium) on a few anchor frames of an
-echocardiography cine loop. A model fills in the frames between them and scores each one; the Expert Reviewer
-checks only the frames below the reliability threshold, accepts or corrects them, and approves the loop. Only
-approved sets can be exported. The design is in [`docs/design/`](docs/design/): the Low-Level Design, the test
+echocardiography cine loop. A model fills in the other frames and scores each one; after submitting, the same
+Annotator checks only the frames below the reliability threshold (accept, correct or reject), and the Manager approves
+the loop or returns it with a reason. Only approved sets can be exported, by the Manager. Two roles: Manager and
+Annotator (DECISIONS 37; the LLD had a third, the Expert Reviewer). The design is in [`docs/design/`](docs/design/): the Low-Level Design, the test
 case specifications and the decisions taken while building.
 
 ## Repository structure
@@ -215,7 +216,7 @@ Once: install PostgreSQL 16 for Windows and ensure its `bin` directory is on `PA
 standard `C:\Program Files\PostgreSQL\16\bin` location). Then configure these user secrets for the
 API (`dotnet user-secrets set "<key>" "<value>" --project backend/src/EchoWave.Api`): `ConnectionStrings:EchoWave`,
 `ConnectionStrings:EchoWaveTests`, `InferenceService:ServiceKey` (the key in `services/inference/.env`),
-`Jwt:SigningKey` (32+ characters) and `Seed:Passwords:Manager`, `:Annotator`, `:Reviewer`.
+`Jwt:SigningKey` (32+ characters) and `Seed:Passwords:Manager`, `:Annotator`.
 
 ```powershell
 .\backend\scripts\dev-db.ps1 start                                   # PostgreSQL on localhost:5432
@@ -224,10 +225,11 @@ dotnet run --project backend/src/EchoWave.Api --launch-profile http   # API, htt
 dotnet run --project backend/src/EchoWave.Desktop                     # WPF client (run after the API)
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --structure LVCavity --report outputs/review
 python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --video --report outputs/review   # the MP4 instead
-python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --report outputs/review  # + review, approve, export
-dotnet test backend/EchoWave.sln                                      # 160 tests; database tests skip without PostgreSQL
+python backend/scripts/run_camus_loop.py --patient patient0451 --view 4CH --review --threshold 0.80 --report outputs/review  # + review, approve, export
+dotnet test backend/EchoWave.sln                                      # 182 tests; database tests skip without PostgreSQL
 ```
-In Development the API applies the migrations and creates the accounts `manager`, `annotator` and `reviewer`.
+In Development the API applies the migrations and creates the accounts `manager` and `annotator` (an older
+`reviewer` account becomes an Annotator with the `TwoRoles` migration).
 [`EchoWave.Api.http`](backend/src/EchoWave.Api/EchoWave.Api.http) walks through the same steps by hand.
 The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_API_URL` to override it.
 
@@ -245,7 +247,7 @@ The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_A
 | `POST /cine-loops/{id}/open` | Annotator | Not started → In progress; reopens a returned set (Returned for correction → In progress) |
 | `GET /cine-loops/{id}/anchor-proposal` | assigned | Each frame's change score and the proposed anchors (saves nothing) |
 | `PUT /cine-loops/{id}/anchors` | Annotator | Save the anchor set: at least 2 frames, anywhere (DECISIONS 36) |
-| `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator, Reviewer | Save a mask (PNG body) as a new revision; the reviewer's save under review is a correction |
+| `PUT /cine-loops/{id}/frames/{n}/mask` | Annotator | Save a mask (PNG body) as a new revision; under review the save is a correction |
 | `POST /cine-loops/{id}/propagation-jobs` | Annotator | Run propagation: 202 with the job |
 | `GET`, `DELETE /propagation-jobs/{id}` | assigned | Job status with `framesDone` / `framesTotal` for the job and each interval (updated while an interval runs); cancel |
 | `GET /cine-loops/{id}/frames` | assigned | Each frame's anchor mark, current mask, U, A, R, flag and reason |
@@ -254,9 +256,9 @@ The desktop client uses `http://localhost:5278/api/` by default; set `ECHOWAVE_A
 | `GET /cine-loops/{id}/completeness` | assigned | The five completeness checks with pass, fail or not yet, and canSubmit / canApprove |
 | `POST /cine-loops/{id}/submissions` | Annotator | Submit: writes Submitted version vN; the loop becomes Under review |
 | `GET /cine-loops/{id}/review-queue` | assigned | Pending frames lowest score first, progress "reviewed of to review", every frame's mask origin, score and decision |
-| `POST /cine-loops/{id}/frames/{n}/decision` | Reviewer | JSON `accept` or `reject` (202 with the re-propagation job); multipart `correct` with the mask |
-| `POST /cine-loops/{id}/returns`, `GET .../returns` | Reviewer; assigned | Return with a reason of 10 to 1000 characters; read the reasons |
-| `POST /cine-loops/{id}/approval` | Reviewer | Approve: writes Approved version vN+1 and locks the loop |
+| `POST /cine-loops/{id}/frames/{n}/decision` | the task's Annotator | JSON `accept` or `reject` (202 with the re-propagation job); multipart `correct` with the mask |
+| `POST /cine-loops/{id}/returns`, `GET .../returns` | Manager; assigned | Return with a reason of 10 to 1000 characters; read the reasons |
+| `POST /cine-loops/{id}/approval` | Manager | Approve: writes Approved version vN+1 and locks the loop |
 | `GET /cine-loops/{id}/versions`, `.../versions/{n}`, `.../versions/{n}/frames/{f}/mask` | assigned | Version history, a version's manifest, its masks (read-only) |
 | `GET /cine-loops/{id}/history`, `.../frames/{n}/revisions` | assigned | The audit trail; one frame's stored record with every revision |
 | `POST /export-jobs`, `GET /export-jobs/{id}`, `.../file` | Manager | Export approved loops (`loopIds`, `taskId` or `datasetId`); the ZIP |
@@ -273,14 +275,14 @@ logs of both services. Choices made where the LLD was silent are in [`docs/desig
 - **Submission** runs completeness checks 1 to 4. It then writes `versions/v{n}/` under the artifact root: a copy of
   every frame's mask plus `manifest.json`, which lists each frame's origin, revision, U, A, R, flag reason and SHA-256.
   A version never changes.
-- **Review.** The reviewer works through the queue:
+- **Review.** After submitting, the task's Annotator works through the queue of flagged frames (DECISIONS 37):
   - **Accept** a frame. It becomes trusted.
   - **Correct** a frame. The mask is saved as a review revision linked to vN, and the frame becomes trusted.
   - **Reject** a frame. The frames between the nearest trusted frames on each side are re-propagated as review
     revisions. The rejected frame comes back to the queue as Re-propagated. A failed run changes nothing.
-- **Return** puts the reviewer's corrections into the working set as anchors. The intervals next to them go out of
+- **Return** (the Manager, with a reason) puts the corrections into the working set as anchors. The intervals next to them go out of
   date, so the Annotator propagates again before resubmitting.
-- **Approval** re-runs all five checks and writes vN+1: vN's masks with the review revisions on top, and every
+- **Approval** (the Manager) re-runs all five checks and writes vN+1: vN's masks with the review revisions on top, and every
   decision. The loop is then read-only (E09).
 - **Export** writes a ZIP with three parts:
   - `manifest.json`: per loop and frame, the index, label, origin, revision, score, flag, decision and hash.
@@ -312,24 +314,33 @@ How it works:
   (1 − SSIM).
 - **Combining them:** each measure becomes a share of its total over the loop, and the two shares are averaged with
   equal weight. The scores add up to 1.
-- **The rule (DECISIONS 36, replacing LLD 3.2's first-and-last rule since 2026-12-09):** one anchor per 10 frames
-  (at least 2, at most 20% of the frames), each where the change built up crosses the middle of an equal share of the
-  loop's change. The first and last frames need not be anchors: the frames before the first anchor and after the last
-  are tracked from one side, and their agreement A is the overlap of the track and the U-Net mask.
+- **The rule (DECISIONS 36 and 38):** an optimal algorithm (dynamic programming). Each frame's distance from the
+  first is the heart motion built up to it. For a given number of anchors, the algorithm finds the positions that make
+  the largest motion between any frame and the anchor it is filled in from as small as possible, exactly. It takes
+  the fewest anchors (2 to 20% of the frames) that keep that within a motion budget of 2.4 pixels (128 x 128 frame),
+  chosen on validation. The first and last frames need not be anchors: the frames before the first anchor and after
+  the last are tracked from one side, and their agreement A is the overlap of the track and the U-Net mask.
 - **When it is saved:** opening a loop for the first time saves the proposal (evenly spaced anchors if the service
   cannot score the frames). `GET .../anchor-proposal` saves nothing; the Annotator changes anchors with `PUT .../anchors`.
 
 Why: `services/inference/scripts/anchor_placement_eval.py` compared seven placements on all 200 validation and test
 loops (DECISIONS, "Where the anchors go"). With the one-sided score, anchors inside the loop needed the least work
 (anchors + flagged frames) and missed no frame below Dice 0.80; the AI-filled ED and ES frames scored 0.960 / 0.937 /
-0.942 against the expert masks.
+0.942 against the expert masks. `anchor_dp_eval.py` then compared the DP with the earlier one-per-10-frames rule
+(DECISIONS, "Optimal anchor placement"): on the 50 test patients it needed 2.52 actions per loop instead of 2.56, with
+mean Dice 0.964 instead of 0.965 and no bad frame missed. The saving comes from using 2 anchors on nearly every CAMUS
+half cycle; at the same number of anchors the DP positions are no better, because CAMUS hearts move nearly evenly.
 
 To check it on CAMUS:
 ```bash
 python backend/scripts/check_anchor_proposal.py     # 10 loops (patients 451-455, both views) -> outputs/anchor_check
+python services/inference/scripts/anchor_dp_eval.py # DP against the earlier rule, 200 loops (about 45 min on CPU)
 ```
 
-Result (2026-11-18, with the earlier first-and-last rule):
+Result (2026-12-14, DP rule): the API's proposal equalled `echowave_inference.anchors.propose` on all 10 loops, each
+got 2 anchors, in about 0.3 s.
+
+Earlier result (2026-11-18, with the first-and-last rule):
 - **Scores:** every change score matched the script's own recomputation to within 1e-6.
 - **Anchors:** every loop got 2 to 4 anchors and reached the 20% cap. The LLD's mean-absolute-difference score
   proposed the same anchors in all 10 loops.
